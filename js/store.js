@@ -16,11 +16,13 @@
   const MAX_SNAPSHOTS = 8;
   const APARTMENT_COUNT = 16;
 
-  // אפליקציות אחרות שמתארחות באותו דומיין של GitHub Pages משתמשות ב-localStorage המשותף.
-  // את המפתחות שלהן לא נוגעים ולא מייבאים, גם אם יש בהן "expenses".
-  const FOREIGN_KEYS = [/^expenses-v\d+$/i, /^habits_/i, /^aquarium/i];
-  // מפתח נחשב "של ועד הבית" רק אם השם שלו מעיד על כך, או שיש בתוכו רשימת דירות.
-  const VAAD_KEY_RE = /vaad|va'ad|ועד|house[-_ ]?committee|building|binyan|בניין|דיירים|dayarim|tenants?|apartments?|dirot|דירות/i;
+  // ועד הבית היא אפליקציה נפרדת לגמרי. אפליקציות אחרות שמתארחות באותו דומיין של
+  // GitHub Pages (למשל העוזר האישי, האקווריום, מעקב ההרגלים וההוצאות) חולקות את אותו
+  // localStorage. את המפתחות שלהן לא קוראים, לא מייבאים ולא משנים.
+  const FOREIGN_KEYS = [/^expenses-v\d+$/i, /^habits_/i, /^aquarium/i, /^aq_/i, /^done_/i, /assistant|עוזר/i];
+  // מפתח נחשב "של ועד הבית" רק אם השם שלו אומר זאת במפורש. לא מזהים לפי תוכן,
+  // כדי שנתונים של אפליקציה אחרת לא ייכנסו בטעות.
+  const VAAD_KEY_RE = /vaad|va'ad|ועד[-_ ]?(ה)?בית|house[-_ ]?committee/i;
 
   // ---------- עזרי נרמול ----------
 
@@ -480,14 +482,12 @@
       const key = localStorage.key(i);
       if (!key || key.startsWith(PREFIX)) continue;
       if (FOREIGN_KEYS.some((re) => re.test(key))) continue;
+      // רק מפתחות שהשם שלהם שייך במפורש לוועד הבית. כל מפתח אחר לא נקרא בכלל.
+      if (!VAAD_KEY_RE.test(key)) continue;
       const raw = localStorage.getItem(key);
       if (!raw || raw.length < 2) continue;
       let parsed;
       try { parsed = JSON.parse(raw); } catch { continue; }
-      const nameMatches = VAAD_KEY_RE.test(key);
-      const shapeMatches = isObj(parsed) && (pick(parsed, ['apartments', 'apts', 'dirot', 'דירות']) !== undefined ||
-        (isObj(pick(parsed, ['data', 'state'])) && pick(pick(parsed, ['data', 'state']), ['apartments', 'apts', 'dirot', 'דירות']) !== undefined));
-      if (!nameMatches && !shapeMatches) continue;
       found.push({ key, raw, parsed });
     }
     return found;
