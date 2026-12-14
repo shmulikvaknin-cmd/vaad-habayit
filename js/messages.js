@@ -30,8 +30,9 @@
   const mailLink = (email, subject, body) =>
     `mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 
+  // "ועד הבית - הגדוד העברי 48, ראשון לציון"
   function buildingLine(settings) {
-    return [settings.buildingName || 'ועד הבית', settings.address].filter(Boolean).join(', ');
+    return settings.address ? `ועד הבית - ${settings.address}` : settings.buildingName || 'ועד הבית';
   }
 
   function receiptText(r, settings) {
@@ -67,32 +68,41 @@
   const esc = (s) => String(s === undefined || s === null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+  // "הגדוד העברי 48, ראשון לציון" → ['הגדוד העברי 48', 'ראשון לציון']
+  function addressParts(settings) {
+    const parts = String(settings.address || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return { street: parts[0] || '', city: parts.slice(1).join(', ') || (parts.length ? '' : 'ראשון לציון') };
+  }
+
   function receiptHTML(r, settings) {
+    const { street, city } = addressParts(settings);
+    const place = [street, city].filter(Boolean).join(', ');
+    const detail = r.kind === 'special' ? String(r.period || '').replace(/^גבייה חריגה:\s*/, '') : r.period;
+    const stamp = r.status === 'cancelled' ? 'הקבלה בוטלה' : r.fullyPaid === false ? '✓ שולם חלקית' : '✓ שולם במלואו';
     return `
       <div class="receipt-doc ${r.status === 'cancelled' ? 'cancelled' : ''}" dir="rtl">
         <div class="r-head">
           <div>
-            <div class="r-eyebrow">ועד הבית</div>
-            <div class="r-building">${esc(settings.buildingName || 'ועד הבית')}</div>
-            <div class="r-addr">${esc(settings.address || '')} · 16 דירות</div>
+            <div class="r-eyebrow">ועד בית</div>
+            <div class="r-building">${esc(street || settings.buildingName || 'ועד הבית')}</div>
+            <div class="r-addr">${esc(city)}</div>
           </div>
           <div class="r-meta">
             <div>קבלה מס' <strong>${esc(r.no)}</strong></div>
-            <div>הופקה: ${fmtDate((r.issuedAt || '').slice(0, 10))}</div>
+            <div>תאריך: ${fmtDate(r.date || (r.issuedAt || '').slice(0, 10))}</div>
           </div>
         </div>
         <div class="r-title">קבלה על תשלום</div>
         <dl class="r-rows">
-          <div><dt>דירה</dt><dd>${esc(r.aptNumber)}</dd></div>
           <div><dt>שם הדייר</dt><dd>${esc(r.name) || '—'}</dd></div>
-          <div><dt>סוג הגבייה</dt><dd>${r.kind === 'special' ? 'גבייה חריגה' : 'דמי ועד חודשיים'}</dd></div>
-          <div><dt>עבור</dt><dd>${esc(r.period)}</dd></div>
-          <div><dt>אמצעי תשלום</dt><dd>${esc(r.method) || '—'}</dd></div>
-          <div><dt>תאריך תשלום</dt><dd>${fmtDate(r.date)}</dd></div>
+          <div><dt>דירה</dt><dd>${esc(r.aptNumber)}${r.floor !== undefined && r.floor !== '' ? ` · קומה ${esc(r.floor)}` : ''}</dd></div>
+          <div><dt>סוג הגבייה</dt><dd>${r.kind === 'special' ? 'גבייה חריגה' : 'גבייה חודשית'}</dd></div>
+          <div><dt>פירוט</dt><dd>${esc(detail)}</dd></div>
+          <div><dt>צורת תשלום</dt><dd>${esc(r.method) || '—'}</dd></div>
         </dl>
         <div class="r-amount"><span>סכום ששולם</span><strong>${money(r.amount)}</strong></div>
-        <div class="r-stamp">${r.status === 'cancelled' ? 'הקבלה בוטלה' : '✓ שולם'}</div>
-        <div class="r-foot">${esc(buildingLine(settings))}${settings.committeeName ? ' · ' + esc(settings.committeeName) : ''} · קבלה זו הופקה באפליקציית ועד הבית</div>
+        <div class="r-stamp">${stamp}</div>
+        <div class="r-foot"><span>ועד הבית - ${esc(place || buildingLine(settings))}</span><span>קבלה זו הופקה אוטומטית</span></div>
       </div>`;
   }
 

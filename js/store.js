@@ -13,8 +13,10 @@
 (function () {
   'use strict';
 
-  const SCHEMA_VERSION = 3;
-  const MAPPER_VERSION = 3;
+  const SCHEMA_VERSION = 4;
+  const MAPPER_VERSION = 4;
+  // מספר הקבלה האחרון באפליקציה הקודמת; הקבלה הבאה ממשיכה ממנו
+  const RECEIPT_FLOOR = 90;
   const PREFIX = 'vaad-habayit:';
   const STORAGE_KEY = PREFIX + 'data';
   const SNAPSHOT_PREFIX = PREFIX + 'snapshot:';
@@ -122,12 +124,38 @@
     if (isObj(v)) v = pick(v, ['number', 'apt', 'id']);
     if (typeof v === 'number') return v > 0 && v < 1000 ? Math.floor(v) : 0;
     // "3", "apt_3", "דירה 3", "Apt 3", "t3" (מזהה הדייר באפליקציה הישנה). לא מזהים אקראיים.
-    const m = str(v).match(/^(?:apt[_\s-]?|apartment\s*|דירה\s*|unit\s*|t)?(\d{1,3})$/i);
+    const m = str(v).match(/^(?:apt[_\s-]?|apartment\s*|דירה\s*|unit\s*|t)?(\d{1,3})\s*[abאב]?$/i);
     const n = m ? parseInt(m[1], 10) : 0;
     return n > 0 ? n : 0;
   }
 
   const cleanName = (s) => (PLACEHOLDER_NAME.test(str(s)) ? '' : str(s));
+
+  // ---------- יחידות: דירה מחולקת ----------
+  // דירה 4 מחולקת לשתי יחידות נפרדות. כל יחידה מקושרת למזהה הדייר שלה באפליקציה הקודמת.
+  const SPLIT_UNITS = {
+    4: [
+      { suffix: 'א', key: 'a', legacy: ['t4'] },
+      { suffix: 'ב', key: 'b', legacy: ['idmtm17tr22vct1'], names: [/ויקטור/] },
+    ],
+  };
+  // התעריפים החודשיים של הבניין (₪). יחידה שלא מופיעה כאן משלמת את ברירת המחדל.
+  const TARIFFS = { defaultFee: 125, units: { apt_4a: 100, apt_4b: 100, apt_7: 120 } };
+  // ספקים שמזוהים מתוך תיאור ההוצאה באפליקציה הקודמת
+  const KNOWN_VENDORS = [{ re: /קידמת/, name: 'קידמת', category: 'מעלית' }, { re: /טריגרמן/, name: 'טריגרמן', category: 'מעלית' }];
+
+  const unitId = (n, key) => 'apt_' + n + (key || '');
+  const labelOf = (n, suffix) => String(n) + (suffix || '');
+  function unitDefsFor(n) { return SPLIT_UNITS[n] || null; }
+  // מזהה דירה/יחידה מתוך "apt_4a", "4א", "4ב", "apt_7", 7
+  function parseUnitRef(v) {
+    const s = str(v);
+    let m = s.match(/^apt_(\d{1,3})([ab])?$/);
+    if (m) return unitId(m[1], m[2]);
+    m = s.match(/^(?:דירה\s*)?(\d{1,3})\s*([אב])$/);
+    if (m) { const d = (SPLIT_UNITS[m[1]] || []).find((u) => u.suffix === m[2]); return d ? unitId(m[1], d.key) : ''; }
+    return '';
+  }
 
   // ---------- מבנה ברירת מחדל ----------
 
@@ -136,8 +164,8 @@
       schemaVersion: SCHEMA_VERSION,
       settings: {
         buildingName: 'ועד הבית',
-        address: 'ראשון לציון',
-        monthlyFee: 0,
+        address: 'הגדוד העברי 48, ראשון לציון',
+        monthlyFee: TARIFFS.defaultFee,
         openingBalance: 0,
         openingBalanceDate: '',
         dueDay: 10,
@@ -163,19 +191,87 @@
     };
   }
 
-  function blankApartment(n) {
-    return { id: 'apt_' + n, number: n, floor: Math.ceil(n / 4), owner: '', tenant: '', phone: '', email: '', monthlyFee: null, exempt: false, notes: '' };
+  function blankApartment(n, def) {
+    return {
+      id: unitId(n, def && def.key), number: n, unit: def ? def.suffix : '', label: labelOf(n, def && def.suffix), split: !!def,
+      legacyIds: def ? def.legacy.slice() : ['t' + n],
+      floor: Math.ceil(n / 4), owner: '', tenant: '', phone: '', email: '', monthlyFee: null, exempt: false, notes: '',
+    };
   }
 
+  // כל הרשומות שמפנות לדירה: מעבירים מזהה ישן לחדש (למשל apt_4 ← apt_4a)
+  function repointApt(state, from, to) {
+    for (const k of ['payments', 'specialPayments', 'receipts']) for (const r of state[k] || []) if (r.aptId === from) r.aptId = to;
+  }
+
+  // דירות 1–16 תמיד קיימות; דירה מחולקת מופיעה כיחידות נפרדות
   function ensureApartments(state) {
-    const have = new Set(state.apartments.map((a) => a.number));
-    for (let i = 1; i <= APARTMENT_COUNT; i++) if (!have.has(i)) state.apartments.push(blankApartment(i));
-    for (const a of state.apartments) {
-      a.id = 'apt_' + a.number;
-      if (a.exempt === undefined) a.exempt = false;
-      if (a.floor === undefined) a.floor = Math.ceil(a.number / 4);
+    for (let n = 1; n <= APARTMENT_COUNT; n++) {
+      const defs = unitDefsFor(n);
+      if (!defs) {
+        if (!state.apartments.some((a) => a.id === unitId(n))) state.apartments.push(blankApartment(n));
+        continue;
+      }
+      for (const def of defs) {
+        if (state.apartments.some((a) => a.id === unitId(n, def.key))) continue;
+        const whole = def === defs[0] && state.apartments.find((a) => a.id === unitId(n));
+        if (whole) { // דירה שנשמרה כיחידה אחת עוברת ליחידה הראשונה, עם כל ההיסטוריה שלה
+          whole.id = unitId(n, def.key);
+          Object.assign(whole, { unit: def.suffix, label: labelOf(n, def.suffix), split: true, legacyIds: def.legacy.slice() });
+        } else state.apartments.push(blankApartment(n, def));
+      }
+      repointApt(state, unitId(n), unitId(n, defs[0].key));
+      state.apartments = state.apartments.filter((a) => a.id !== unitId(n));
     }
-    state.apartments.sort((a, b) => a.number - b.number);
+    for (const a of state.apartments) {
+      const def = (unitDefsFor(a.number) || []).find((d) => unitId(a.number, d.key) === a.id);
+      a.unit = def ? def.suffix : '';
+      a.label = labelOf(a.number, a.unit);
+      a.split = !!def;
+      if (!Array.isArray(a.legacyIds)) a.legacyIds = def ? def.legacy.slice() : ['t' + a.number];
+      if (a.exempt === undefined) a.exempt = false;
+      if (a.floor === undefined || a.floor === '') a.floor = Math.ceil(a.number / 4);
+    }
+    state.apartments.sort((a, b) => a.number - b.number || a.unit.localeCompare(b.unit, 'he'));
+  }
+
+  // מציאת היחידה הנכונה לרשומה מיובאת: לפי מזהה הדייר הישן, לפי השם, או היחידה הראשונה
+  function resolveUnit(state, aptId, hints) {
+    const m = str(aptId).match(/^apt_(\d+)$/);
+    const defs = m && unitDefsFor(Number(m[1]));
+    if (!defs) return aptId;
+    const units = state.apartments.filter((a) => a.number === Number(m[1]));
+    if (hints && hints.tid) { const u = units.find((a) => (a.legacyIds || []).includes(hints.tid)); if (u) return u.id; }
+    if (hints && hints.name) {
+      const nm = str(hints.name);
+      const u = units.find((a) => nm && (a.owner === nm || a.tenant === nm || (a.owner && nm.includes(a.owner)) || (a.tenant && nm.includes(a.tenant))));
+      if (u) return u.id;
+      const d = defs.find((x) => (x.names || []).some((re) => re.test(nm)));
+      if (d) return unitId(m[1], d.key);
+    }
+    return unitId(m[1], defs[0].key);
+  }
+
+  // התעריפים של הבניין: מוחלים פעם אחת, וכל שינוי נרשם ביומן התיקונים
+  function applyTariffs(state) {
+    const changes = [];
+    if (state.meta.tariffsApplied) return changes;
+    state.meta.tariffsApplied = 1;
+    if (num(state.settings.monthlyFee) !== TARIFFS.defaultFee) {
+      changes.push(`דמי ועד ברירת מחדל: ${TARIFFS.defaultFee} ₪${num(state.settings.monthlyFee) ? ` (היה ${num(state.settings.monthlyFee)} ₪)` : ''}`);
+      state.settings.monthlyFee = TARIFFS.defaultFee;
+    }
+    for (const a of state.apartments) {
+      const want = TARIFFS.units[a.id];
+      const had = a.exempt ? 'פטור' : a.monthlyFee === null || a.monthlyFee === undefined ? null : num(a.monthlyFee);
+      if (want !== undefined) {
+        if (had !== want) { changes.push(`דירה ${a.label}: תעריף ${want} ₪${had !== null ? ` (היה ${had === 'פטור' ? 'פטור' : had + ' ₪'})` : ''}`); a.monthlyFee = want; a.exempt = false; }
+      } else if (a.exempt || (had !== null && had !== TARIFFS.defaultFee)) {
+        changes.push(`דירה ${a.label}: תעריף ${TARIFFS.defaultFee} ₪ (היה ${had === 'פטור' ? 'פטור' : had + ' ₪'})`);
+        a.monthlyFee = null; a.exempt = false;
+      }
+    }
+    return changes;
   }
 
   function seed(state) {
@@ -204,9 +300,11 @@
     const feeRaw = pick(o, ['monthlyFee', 'fee', 'monthly', 'dmei', 'דמי ועד', 'ועד חודשי']);
     const exemptRaw = pick(o, ['exempt', 'פטור']);
     const fee = feeRaw === undefined ? null : num(feeRaw);
+    const ref = parseUnitRef(pick(o, ['id'])) || parseUnitRef(pick(o, ['label']));
     return {
-      id: 'apt_' + n,
+      id: ref && ref.startsWith('apt_' + n) ? ref : unitId(n),
       number: n,
+      legacyIds: Array.isArray(o.legacyIds) ? o.legacyIds.slice() : undefined,
       floor: num(pick(o, ['floor', 'קומה'])) || Math.ceil(n / 4),
       owner, tenant,
       phone: str(pick(o, ['phone', 'tel', 'mobile', 'טלפון'])),
@@ -221,16 +319,22 @@
 
   function normPayment(o, ctx) {
     if (!isObj(o)) return null;
-    let apt = aptNumberOf(pick(o, ['aptId', 'apt', 'apartment', 'apartmentId', 'apartmentNumber', 'aptNumber', 'unit', 'dira', 'דירה']));
+    const raw = pick(o, ['aptId', 'apt', 'apartment', 'apartmentId', 'apartmentNumber', 'aptNumber', 'dira', 'דירה']);
+    let aptId = parseUnitRef(raw);
+    if (!aptId && aptNumberOf(raw)) aptId = unitId(aptNumberOf(raw));
     const tid = pick(o, ['tenantId', 'tenant_id']);
-    if (!apt && tid !== undefined) apt = (ctx && ctx.tenantApt && ctx.tenantApt[tid]) || aptNumberOf(tid);
+    // מזהה הדייר הישן קובע את היחידה (למשל דירה 4א או 4ב)
+    if (tid !== undefined && ctx && ctx.tenantApt && ctx.tenantApt[tid]) aptId = ctx.tenantApt[tid];
+    else if (!aptId && tid !== undefined && aptNumberOf(tid)) aptId = unitId(aptNumberOf(tid));
     const date = toDate(pick(o, ['date', 'paidDate', 'paidAt', 'paymentDate', 'createdAt', 'תאריך', 'תאריך תשלום']));
     const year = pick(o, ['year', 'שנה']);
     const month = toMonth(pick(o, ['month', 'forMonth', 'period', 'monthKey', 'חודש']), year) || (date ? date.slice(0, 7) : '');
-    if (!apt || !month) return null;
+    if (!aptId || !month) return null;
     return {
+      _tid: tid !== undefined ? str(tid) : undefined,
+      _name: ctx && ctx.name ? ctx.name : undefined,
       id: str(pick(o, ['id'])) || uid('p'),
-      aptId: 'apt_' + apt,
+      aptId,
       month,
       amount: num(pick(o, ['amount', 'sum', 'paid', 'value', 'סכום'])),
       date: date || month + '-01',
@@ -246,12 +350,14 @@
     const date = toDate(pick(o, ['date', 'paidAt', 'createdAt', 'month', 'תאריך']));
     const description = str(pick(o, ['description', 'desc', 'title', 'name', 'details', 'item', 'note', 'תיאור']));
     if (!amount && !description) return null;
+    const category = str(pick(o, ['category', 'cat', 'קטגוריה'])) || 'כללי';
+    const known = KNOWN_VENDORS.find((v) => v.re.test(`${description} ${category}`));
     return {
       id: str(pick(o, ['id'])) || uid('e'),
       date: date || todayStr(),
       amount,
-      category: str(pick(o, ['category', 'cat', 'קטגוריה'])) || 'כללי',
-      vendor: str(pick(o, ['vendor', 'vendorName', 'supplier', 'payee', 'ספק'])),
+      category,
+      vendor: str(pick(o, ['vendor', 'vendorName', 'supplier', 'payee', 'ספק'])) || (known ? known.name : ''),
       description: description || str(pick(o, ['category', 'קטגוריה'])),
       notes: str(pick(o, ['notes', 'הערות'])),
       fund: str(pick(o, ['fund'])) || 'monthly',
@@ -338,11 +444,12 @@
 
   function normSpecialPayment(o) {
     if (!isObj(o)) return null;
-    const apt = aptNumberOf(pick(o, ['aptId', 'apt', 'apartment']));
+    const raw = pick(o, ['aptId', 'apt', 'apartment']);
+    const aptId = parseUnitRef(raw) || (aptNumberOf(raw) ? unitId(aptNumberOf(raw)) : '');
     const sid = str(pick(o, ['specialId']));
-    if (!apt || !sid) return null;
+    if (!aptId || !sid) return null;
     return {
-      id: str(pick(o, ['id'])) || uid('sp'), specialId: sid, aptId: 'apt_' + apt,
+      id: str(pick(o, ['id'])) || uid('sp'), specialId: sid, aptId,
       amount: num(pick(o, ['amount'])), date: toDate(pick(o, ['date'])) || todayStr(),
       method: str(pick(o, ['method'])), note: str(pick(o, ['note'])),
     };
@@ -437,17 +544,28 @@
   function extractOld(raw, out) {
     out.format = 'old-vaad-app';
     const tenantApt = {};
-    for (const t of raw.tenants) {
+    const taken = {};
+    // דירה מחולקת: כל דייר ישן מקבל את היחידה שמקושרת למזהה שלו, ואם אין קישור, את היחידה הפנויה הבאה
+    const ordered = raw.tenants.filter(isObj).slice().sort((a, b) => (SPLIT_UNITS[aptNumberOf(a.apt)] || []).some((d) => d.legacy.includes(String(a.id))) ? -1 : 1);
+    for (const t of ordered) {
       const a = normApartment(t);
       if (!a) continue;
-      if (t.id !== undefined) tenantApt[t.id] = a.number;
+      const defs = unitDefsFor(a.number);
+      if (defs) {
+        const used = taken[a.number] || (taken[a.number] = new Set());
+        const def = defs.find((d) => d.legacy.includes(String(t.id)) && !used.has(d.key)) || defs.find((d) => !used.has(d.key));
+        if (def) { used.add(def.key); a.id = unitId(a.number, def.key); a.legacyIds = [...new Set([...def.legacy, String(t.id)])]; }
+      } else a.legacyIds = t.id !== undefined ? [String(t.id)] : undefined;
+      if (t.id !== undefined) tenantApt[t.id] = a.id;
       out.apartments.push(a);
     }
-    const ctx = { tenantApt };
+    const names = raw.tenants.reduce((m, t) => { if (isObj(t) && t.id !== undefined) m[t.id] = cleanName(t.name); return m; }, {});
     for (const p of raw.payments || []) {
-      const rec = normPayment(p, ctx);
+      const rec = normPayment(p, { tenantApt, name: isObj(p) ? names[p.tenantId] : '' });
       if (rec) out.payments.push(rec);
     }
+    // ההגדרה של שליחת קבלות אוטומטית באפליקציה הקודמת
+    if (raw.settings && raw.settings.autoSendReceipts !== undefined) out.settings.autoReceipt = !!raw.settings.autoSendReceipts;
     if (Array.isArray(raw.transactions)) extractTransactions(raw.transactions, out);
     for (const t of raw.tasks || []) {
       const rec = normTask(t);
@@ -476,7 +594,7 @@
         const m = note.match(/^(.*)\(([^()]*),\s*דירה\s*(\d+)\)\s*$/);
         const title = m ? m[1].trim() : (note || 'גבייה חריגה');
         const apt = m ? parseInt(m[3], 10) : 0;
-        if (apt) out.legacySpecialPayments.push({ id: str(t.id) || uid('sp'), title, aptId: 'apt_' + apt, amount: num(t.amount), date: toDate(t.date) || todayStr(), method: '', note: '' });
+        if (apt) out.legacySpecialPayments.push({ id: str(t.id) || uid('sp'), title, aptId: unitId(apt), _name: m[2].trim(), amount: num(t.amount), date: toDate(t.date) || todayStr(), method: '', note: '' });
         else { const i = normIncome(t); if (i) out.incomes.push(i); }
       } else {
         const i = normIncome(t);
@@ -600,7 +718,7 @@
     } else if (col('דירה') >= 0 && col('שנה') >= 0 && col('חודש') >= 0 && col('סכום') >= 0) {
       out.format = 'old-csv-payments';
       for (const r of body) {
-        const p = normPayment({ apt: r[col('דירה')], year: r[col('שנה')], month: r[col('חודש')], amount: r[col('סכום')], paidDate: r[col('תאריך תשלום')] });
+        const p = normPayment({ apt: r[col('דירה')], year: r[col('שנה')], month: r[col('חודש')], amount: r[col('סכום')], paidDate: r[col('תאריך תשלום')] }, { name: cleanName(r[col('דייר')]) });
         if (p) out.payments.push(p);
         const name = cleanName(r[col('דייר')]);
         if (p && name && name !== '—') out.apartments.push(Object.assign(blankApartment(aptNumberOf(p.aptId)), { owner: name, monthlyFee: undefined }));
@@ -636,17 +754,46 @@
 
   function mergeInto(state, ext) {
     const added = emptyCounts();
+    ensureApartments(state);
+    const tariffsFixed = !!state.meta.tariffsApplied;
 
-    // דירות: לפי מספר; ממלאים רק שדות ריקים
+    // דירות: לפי מזהה היחידה; ממלאים רק שדות ריקים
+    const usedUnits = {};
     for (const a of ext.apartments) {
-      const cur = state.apartments.find((x) => x.number === a.number);
       delete a._since;
-      if (!cur) { state.apartments.push(a); added.apartments++; continue; }
+      const defs = unitDefsFor(a.number);
+      if (defs && a.id === unitId(a.number)) {
+        // דירה מחולקת בלי ציון יחידה: לפי מזהה ישן, לפי שם, או היחידה הפנויה הבאה
+        const used = usedUnits[a.number] || (usedUnits[a.number] = new Set());
+        const units = state.apartments.filter((x) => x.number === a.number);
+        const nm = a.owner || a.tenant;
+        const byName = nm && defs.find((d) => (d.names || []).some((re) => re.test(nm)));
+        const pickU = units.find((u) => (a.legacyIds || []).some((id) => (u.legacyIds || []).includes(id)))
+          || units.find((u) => nm && (u.owner === nm || u.tenant === nm))
+          || (byName && units.find((u) => u.id === unitId(a.number, byName.key)))
+          || units.find((u) => !used.has(u.id) && !(defs.find((d) => unitId(a.number, d.key) === u.id).names || []).length)
+          || units.find((u) => !used.has(u.id));
+        a.id = pickU ? pickU.id : unitId(a.number, defs[0].key);
+      }
+      (usedUnits[a.number] = usedUnits[a.number] || new Set()).add(a.id);
+      const cur = state.apartments.find((x) => x.id === a.id);
+      if (!cur) continue;
       for (const f of ['owner', 'tenant', 'phone', 'email', 'notes']) {
         if (!cur[f] && a[f]) { cur[f] = a[f]; added.filled++; }
       }
+      if (a.floor && Math.ceil(cur.number / 4) === cur.floor && a.floor !== cur.floor) cur.floor = a.floor;
+      for (const id of a.legacyIds || []) if (!(cur.legacyIds || []).includes(id)) (cur.legacyIds = cur.legacyIds || []).push(id);
+      // אחרי שהתעריפים של הבניין הוחלו, ייבוא לא משנה תעריף או פטור
+      if (tariffsFixed) continue;
       if ((cur.monthlyFee === null || cur.monthlyFee === undefined) && a.monthlyFee !== null && a.monthlyFee !== undefined) { cur.monthlyFee = a.monthlyFee; added.filled++; }
       if (!cur.exempt && a.exempt && !state.payments.some((p) => p.aptId === cur.id && num(p.amount) > 0)) { cur.exempt = true; added.filled++; }
+    }
+    // רשומות שמפנות לדירה מחולקת בלי יחידה: לפי מזהה הדייר או השם
+    for (const k of ['payments', 'specialPayments', 'receipts', 'legacySpecialPayments']) {
+      for (const r of ext[k] || []) {
+        r.aptId = resolveUnit(state, r.aptId, { tid: r._tid, name: r._name });
+        delete r._tid; delete r._name;
+      }
     }
 
     // גבייה חריגה מהאפליקציה הישנה: יוצרים גבייה לפי שם, ומשייכים אליה את התשלומים
@@ -701,7 +848,8 @@
     const known = new Set(state.vendors.map((v) => v.name.toLowerCase()));
     for (const name of [...ext.expenses, ...ext.quotes, ...ext.inspections].map((r) => r.vendor).filter(Boolean)) {
       if (known.has(name.toLowerCase())) continue;
-      state.vendors.push({ id: uid('v'), name, category: '', phone: '', email: '', notes: '' });
+      const kv = KNOWN_VENDORS.find((v) => v.name === name);
+      state.vendors.push({ id: uid('v'), name, category: kv ? kv.category : '', phone: '', email: '', notes: '' });
       known.add(name.toLowerCase());
       added.vendors++;
     }
@@ -730,7 +878,7 @@
     const keep = [];
     for (const p of state.payments) {
       const k = SIG.payments(p);
-      if (seen.has(k)) { changes.push(`הוסר תשלום כפול: דירה ${aptNumberOf(p.aptId)}, ${p.month}, ${p.amount} ₪`); continue; }
+      if (seen.has(k)) { changes.push(`הוסר תשלום כפול: דירה ${aptLabel(state, p.aptId)}, ${p.month}, ${p.amount} ₪`); continue; }
       seen.set(k, p); keep.push(p);
     }
     state.payments = keep;
@@ -744,7 +892,7 @@
       const real = list.filter((p) => !p.date.endsWith('-01') || p.date.slice(0, 7) !== p.month);
       const synthetic = list.filter((p) => p.date === p.month + '-01' && !p.method && !p.note && !p.group && !state.receipts.some((r) => receiptPaymentIds(r).includes(p.id)));
       if (real.length && synthetic.length) {
-        for (const p of synthetic) { drop.add(p.id); changes.push(`הוסר תשלום כפול ממיזוג קודם: דירה ${aptNumberOf(p.aptId)}, ${p.month}`); }
+        for (const p of synthetic) { drop.add(p.id); changes.push(`הוסר תשלום כפול ממיזוג קודם: דירה ${aptLabel(state, p.aptId)}, ${p.month}`); }
       }
     }
     if (drop.size) state.payments = state.payments.filter((p) => !drop.has(p.id));
@@ -752,7 +900,7 @@
     // 3. שמות ברירת מחדל ("דייר דירה 5") אינם שמות אמיתיים
     for (const a of state.apartments) {
       for (const f of ['owner', 'tenant']) {
-        if (PLACEHOLDER_NAME.test(str(a[f]))) { a[f] = ''; changes.push(`דירה ${a.number}: הוסר שם ברירת מחדל`); }
+        if (PLACEHOLDER_NAME.test(str(a[f]))) { a[f] = ''; changes.push(`דירה ${a.label || a.number}: הוסר שם ברירת מחדל`); }
       }
     }
 
@@ -765,10 +913,42 @@
       if (r.status !== 'cancelled' && !alive) { r.status = 'cancelled'; changes.push(`קבלה ${r.no} סומנה כמבוטלת (התשלום שלה נמחק)`); }
     }
 
-    // 5. הוצאות בלי קופה שייכות לקופה החודשית
-    for (const e of state.expenses) if (!e.fund) e.fund = 'monthly';
+    // 5. הוצאות בלי קופה שייכות לקופה החודשית; ספק מוכר (קידמת, טריגרמן) מזוהה מהתיאור
+    for (const e of state.expenses) {
+      if (!e.fund) e.fund = 'monthly';
+      if (!e.vendor) {
+        const kv = KNOWN_VENDORS.find((v) => v.re.test(`${e.description} ${e.category}`));
+        if (kv) { e.vendor = kv.name; changes.push(`הוצאה "${e.description}" שויכה לספק ${kv.name}`); }
+      }
+    }
+    const vnames = new Set(state.vendors.map((v) => v.name.toLowerCase()));
+    for (const kv of KNOWN_VENDORS) {
+      if (vnames.has(kv.name.toLowerCase()) || !state.expenses.some((e) => e.vendor === kv.name)) continue;
+      state.vendors.push({ id: uid('v'), name: kv.name, category: kv.category, phone: '', email: '', notes: '' });
+      changes.push(`נוסף ספק: ${kv.name} (${kv.category})`);
+    }
+
+    // 6. כתובת הבניין (מופיעה בקבלות)
+    if (!str(state.settings.address) || str(state.settings.address) === 'ראשון לציון') {
+      state.settings.address = 'הגדוד העברי 48, ראשון לציון';
+      changes.push('כתובת הבניין: הגדוד העברי 48, ראשון לציון');
+    }
+
+    // תעריפים לכל יחידה (פעם אחת)
+    changes.push(...applyTariffs(state));
+
+    // 7. רצף הקבלות ממשיך מהמספור של האפליקציה הקודמת
+    if (num(state.settings.receiptCounter) < RECEIPT_FLOOR) {
+      changes.push(`מספור הקבלות ממשיך מ-${String(RECEIPT_FLOOR).padStart(6, '0')}; הקבלה הבאה: ${String(RECEIPT_FLOOR + 1).padStart(6, '0')}`);
+      state.settings.receiptCounter = RECEIPT_FLOOR;
+    }
 
     return changes;
+  }
+
+  function aptLabel(state, aptId) {
+    const a = state.apartments.find((x) => x.id === aptId);
+    return a ? a.label || String(a.number) : String(aptNumberOf(aptId));
   }
 
   // ---------- snapshots ----------
@@ -989,7 +1169,7 @@
   window.Store = {
     APARTMENT_COUNT, STORAGE_KEY, SCHEMA_VERSION, HE_MONTHS, FORMAT_LABEL,
     load, save, exportJSON, importJSON, importCSV, listSnapshots, restoreSnapshot, diagnose,
-    uid, num, toDate, toMonth, todayStr, pad, str, receiptPaymentIds,
+    uid, num, toDate, toMonth, todayStr, pad, str, receiptPaymentIds, aptLabel, unitDefsFor, TARIFFS, RECEIPT_FLOOR,
     _extract: extract, _extractCSV: extractCSV, _mergeInto: mergeInto, _emptyState: emptyState, _upgrade: upgrade, _repair: repair,
   };
 })();
