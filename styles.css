@@ -520,3 +520,25 @@ dialog h2 { font-size: 1.2rem; margin-bottom: 12px; }
   .tabs button span:first-child { font-size: 1.15rem; }
   .receipts-table td:nth-child(3), .receipts-table th:nth-child(3) { display: none; }
 }
+
+/* ===== v4: כפתורי קיצור עגולים, יחידות מחולקות, סטטוס קבלה ===== */
+.quick { background: transparent; box-shadow: none; }
+.quick-btn { background: transparent; box-shadow: none; min-height: 0; padding: 6px 2px; font-size: .92rem; color: var(--text, #1f2440); }
+.quick-btn span {
+  width: 62px; height: 62px; border-radius: 50%; font-size: 1.7rem; font-weight: 800; color: #fff;
+  box-shadow: 0 6px 16px rgba(31, 36, 64, .18); transition: transform .12s;
+}
+.quick-btn:hover { transform: none; }
+.quick-btn:hover span, .quick-btn:focus-visible span { transform: scale(1.07); }
+.quick-btn.indigo span { background: linear-gradient(135deg, #6366f1, #4338ca); }
+.quick-btn.pink span { background: linear-gradient(135deg, #fb7185, #e11d48); }
+.quick-btn.green span { background: linear-gradient(135deg, #34d399, #059669); }
+.quick-btn.amber span { background: linear-gradient(135deg, #fbbf24, #d97706); }
+@media (max-width: 560px) { .quick { grid-template-columns: repeat(4, 1fr); gap: 4px; } .quick-btn span { width: 54px; height: 54px; font-size: 1.45rem; } .quick-btn { font-size: .8rem; } }
+
+.split-tag { display: inline-block; font-size: .62rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #ede9fe; color: #6d28d9; vertical-align: middle; white-space: nowrap; }
+.apt-tile .split-tag { display: block; width: fit-content; margin: 2px auto 0; }
+.fee-note { display: block; font-size: .68rem; color: #6d28d9; }
+.badge.ready { background: #e0f2fe; color: #0369a1; }
+.receipts-table .row-actions { flex-wrap: wrap; justify-content: flex-end; }
+.r-foot { display: flex; flex-direction: column; gap: 2px; }

@@ -4,6 +4,8 @@
 
   const S = window.Store;
   const M = window.Messages;
+  // קבצי קבלות שהועלו נשמרים בנפרד מהנתונים, כדי שהגיבוי לא יתנפח
+  const RECEIPT_FILE_PREFIX = 'vaad-habayit:receipt-file:';
   const { num, todayStr, pad } = S;
   const rIds = S.receiptPaymentIds;
 
@@ -75,7 +77,7 @@
   const aptById = (id) => state.apartments.find((a) => a.id === id);
   const aptNum = (id) => (aptById(id) || {}).number || Number(String(id).replace('apt_', ''));
   const nameOf = (a) => (a ? a.tenant || a.owner || '' : '');
-  const aptLabel = (a) => `דירה ${a.number}${nameOf(a) ? ' · ' + nameOf(a) : ''}`;
+  const aptLabel = (a) => `דירה ${a.label}${nameOf(a) ? ' · ' + nameOf(a) : ''}`;
   const hasOwnFee = (a) => a.monthlyFee !== null && a.monthlyFee !== undefined && a.monthlyFee !== '';
   const feeFor = (a) => (a.exempt ? 0 : hasOwnFee(a) ? num(a.monthlyFee) : num(state.settings.monthlyFee));
   const paymentsFor = (aptId, m) => state.payments.filter((p) => p.aptId === aptId && p.month === m);
@@ -115,16 +117,23 @@
 
   // ---------- גבייה חריגה ----------
   const specialById = (id) => state.specials.find((s) => s.id === id);
+  // הגדרות לכל יחידה נשמרות לפי מזהה היחידה; הגדרות ישנות לפי מספר דירה חלות על דירה לא מחולקת בלבד
+  const spExcluded = (sp, apt) => (sp.excluded || []).includes(apt.id) || (!apt.split && (sp.excluded || []).includes(apt.number));
+  const spOverride = (sp, apt) => {
+    const o = sp.overrides || {};
+    if (o[apt.id] !== undefined) return o[apt.id];
+    return apt.split ? undefined : o[apt.number];
+  };
   const specialDueFor = (sp, apt) => {
-    if ((sp.excluded || []).includes(apt.number)) return 0;
-    const o = sp.overrides && sp.overrides[apt.number];
+    if (spExcluded(sp, apt)) return 0;
+    const o = spOverride(sp, apt);
     return o !== undefined && o !== null && o !== '' ? num(o) : num(sp.amountPerApt);
   };
   const specialPaymentsFor = (sp, aptId) => state.specialPayments.filter((p) => p.specialId === sp.id && p.aptId === aptId);
   function specialStatus(sp, apt) {
     const due = specialDueFor(sp, apt);
     const paid = sum(specialPaymentsFor(sp, apt.id));
-    if ((sp.excluded || []).includes(apt.number)) return { key: 'exempt', label: 'לא משתתף', due: 0, paid, debt: 0 };
+    if (spExcluded(sp, apt)) return { key: 'exempt', label: 'לא משתתף', due: 0, paid, debt: 0 };
     if (due <= 0) return paid > 0 ? { key: 'paid', label: 'שולם', due: paid, paid, debt: 0 } : { key: 'nofee', label: 'לא הוגדר סכום', due: 0, paid: 0, debt: 0 };
     if (paid >= due) return { key: 'paid', label: 'שולם', due, paid, debt: 0 };
     if (paid > 0) return { key: 'partial', label: 'שולם חלקית', due, paid, debt: round2(due - paid) };
@@ -187,7 +196,9 @@
       id: S.uid('r'),
       no: String(state.settings.receiptCounter).padStart(6, '0'),
       kind, paymentId: first.id, paymentIds: payments.map((p) => p.id), specialId: special ? special.id : '',
-      aptId: first.aptId, aptNumber: apt ? apt.number : aptNum(first.aptId), name: nameOf(apt),
+      aptId: first.aptId, aptNumber: apt ? apt.label : aptNum(first.aptId), floor: apt ? apt.floor : '', name: nameOf(apt), phone: apt ? apt.phone : '',
+      // "שולם במלואו" רק כשהתשלום מכסה את כל החיוב של התקופה
+      fullyPaid: apt ? (kind === 'special' ? (special ? specialStatus(special, apt).debt <= 0 : true) : months.every((m) => statusFor(apt, m).debt <= 0)) : true,
       period: kind === 'special' ? `גבייה חריגה: ${special ? special.title : ''}` : `דמי ועד ${periodLabel(months)}`,
       months: kind === 'special' ? [] : [...months].sort(),
       amount: round2(sum(payments)), method: first.method || '',
@@ -262,7 +273,7 @@
       cancelReceiptsFor(ids);
       persist(); render();
     };
-    const msg = `דירה ${apt.number}: נרשם ${money(sum(payments))} · ${what}${r ? ` · קבלה ${r.no}` : ''}`;
+    const msg = `דירה ${apt.label}: נרשם ${money(sum(payments))} · ${what}${r ? ` · קבלה ${r.no}` : ''}`;
     if (r && state.settings.autoOpenReceipt) { openReceipt(r); toast(msg, 6000, undo); }
     else if (r) toast(msg, 6000, undo, { label: '🧾 קבלה', fn: () => openReceipt(r) });
     else toast(msg, 6000, undo, { label: '🧾 הפקת קבלה', fn: () => { const rr = issueReceipt({ kind, payments, special: kind === 'special' ? specialById(payments[0].specialId) : null }); persist(); render(); openReceipt(rr); } });
@@ -285,11 +296,11 @@
     if (st.key !== 'paid') return markPaid(aptId, m);
     const recs = paymentsFor(aptId, m);
     const grouped = recs.some((p) => p.group);
-    if (!confirm(`לסמן שדירה ${apt.number} לא שילמה על ${monthName(m)}?\n${money(st.paid)} יימחקו והקבלה תסומן כמבוטלת.${grouped ? '\nהתשלום היה חלק מתשלום לטווח חודשים: הקבלה המשותפת תבוטל, ואפשר להפיק קבלה חדשה לשאר החודשים במסך הקבלות.' : ''}`)) return;
+    if (!confirm(`לסמן שדירה ${apt.label} לא שילמה על ${monthName(m)}?\n${money(st.paid)} יימחקו והקבלה תסומן כמבוטלת.${grouped ? '\nהתשלום היה חלק מתשלום לטווח חודשים: הקבלה המשותפת תבוטל, ואפשר להפיק קבלה חדשה לשאר החודשים במסך הקבלות.' : ''}`)) return;
     state.payments = state.payments.filter((p) => !recs.includes(p));
     const cancelled = cancelReceiptsFor(recs.map((p) => p.id));
     persist(); render();
-    toast(`דירה ${apt.number} סומנה כלא שילמה על ${monthName(m)}`, 5000, () => { state.payments.push(...recs); restoreReceipts(cancelled); persist(); render(); });
+    toast(`דירה ${apt.label} סומנה כלא שילמה על ${monthName(m)}`, 5000, () => { state.payments.push(...recs); restoreReceipts(cancelled); persist(); render(); });
   }
 
   // ---------- טופס "גבייה חדשה" ----------
@@ -396,7 +407,7 @@
     const arrears = state.apartments.map((a) => ({ a, d: cumulativeDebt(a, addMonths(month, -1)) })).filter((x) => x.d.amount > 0);
     if (arrears.length) {
       items.push({ tone: 'warn', icon: '📌', title: `חוב מחודשים קודמים: ${countLabel(arrears.length, 'דירה אחת', 'דירות')}, ${money(arrears.reduce((s, x) => s + x.d.amount, 0))}`,
-        text: arrears.slice(0, 6).map((x) => `דירה ${x.a.number}: ${x.d.months.map(shortMonth).join(', ')}`).join(' · ') + (arrears.length > 6 ? ' ועוד' : ''),
+        text: arrears.slice(0, 6).map((x) => `דירה ${x.a.label}: ${x.d.months.map(shortMonth).join(', ')}`).join(' · ') + (arrears.length > 6 ? ' ועוד' : ''),
         actions: [{ label: 'חוב מצטבר ותזכורות', action: 'goto-debtors', id: 'total' }] });
     }
 
@@ -455,9 +466,24 @@
   function aptTile(a) {
     const st = statusFor(a, month);
     return `<button type="button" class="apt-tile ${st.key}" data-action="toggle-pay" data-id="${a.id}" ${st.key === 'exempt' ? 'disabled' : ''}
-      aria-label="דירה ${a.number}, ${st.label}${nameOf(a) ? ', ' + esc(nameOf(a)) : ''}">
-      <span class="apt-num">${a.number}</span><span class="apt-owner">${esc(nameOf(a)) || '&nbsp;'}</span>
-      <span class="apt-status">${st.key === 'paid' ? '✓ ' : ''}${st.label}</span><span class="apt-sub">${statusSub(st)}</span></button>`;
+      aria-label="דירה ${a.label}, ${st.label}${nameOf(a) ? ', ' + esc(nameOf(a)) : ''}">
+      <span class="apt-num">${a.label}${splitTag(a)}</span><span class="apt-owner">${esc(nameOf(a)) || '&nbsp;'}</span>
+      <span class="apt-status">${st.key === 'paid' ? '✓ ' : ''}${st.label}</span><span class="apt-sub">${statusSub(st)}${feeNote(a)}</span></button>`;
+  }
+  const splitTag = (a) => (a.split ? ' <span class="split-tag">דירה מחולקת</span>' : '');
+  // תעריף שונה מברירת המחדל מוצג על כרטיס הדירה
+  const feeNote = (a) => (!a.exempt && hasOwnFee(a) && num(a.monthlyFee) !== num(state.settings.monthlyFee) ? `<small class="fee-note">תעריף ${money(a.monthlyFee)}</small>` : '');
+  const excludedLabel = (x) => { const a = state.apartments.find((u) => u.id === x); return a ? a.label : String(x); };
+  // "12, 4ב" ← מזהי יחידות. מספר של דירה מחולקת מוציא את כל היחידות שלה.
+  function parseExcluded(text) {
+    const out = [];
+    for (const tok of String(text || '').split(/[,\s]+/).filter(Boolean)) {
+      const m = tok.match(/^(\d{1,2})([אב])?$/);
+      if (!m) continue;
+      const units = state.apartments.filter((a) => a.number === Number(m[1]) && (!m[2] || a.unit === m[2]));
+      for (const a of units) if (!out.includes(a.id)) out.push(a.id);
+    }
+    return out;
   }
 
   function waButtons(apt, text, subject, extra = '') {
@@ -483,7 +509,7 @@
         <div class="ring" style="background:${ring}" role="img" aria-label="${t.pct}% מהדירות שילמו"><div><strong>${t.pct}%</strong><small>גבייה</small></div></div>
         <div class="hero-text">
           <h2>מצב גבייה: ${monthName(month)}</h2>
-          <p class="hero-big">${t.paidCount} מתוך ${t.billable} דירות שילמו</p>
+          <p class="hero-big">${t.paidCount} מתוך ${t.billable} יחידות שילמו</p>
           <p>נגבו ${money(t.collectedMonth)} מתוך ${money(t.expected)}${t.monthDebt ? ` · חסרים ${money(t.monthDebt)}` : ''}${t.exempt ? ` · ${countLabel(t.exempt, 'דירה פטורה', 'דירות פטורות')}` : ''}</p>
           <div class="hero-actions">
             ${waiting ? `<button type="button" class="btn light" data-action="goto-debtors">💬 תזכורת ל-${countLabel(waiting, 'דירה אחת', 'דירות')}</button>` : '<span class="hero-ok">✓ כולם שילמו</span>'}
@@ -494,10 +520,10 @@
     </section>
 
     <section class="quick" aria-label="פעולות מהירות">
-      <button type="button" class="quick-btn indigo" data-action="new-payment"><span aria-hidden="true">➕</span>גבייה חדשה</button>
-      <button type="button" class="quick-btn pink" data-action="goto" data-id="specials"><span aria-hidden="true">🏗️</span>גבייה חריגה${openSpecials.length ? `<small>${openSpecials.length} פתוחות</small>` : ''}</button>
+      <button type="button" class="quick-btn indigo" data-action="new-payment"><span aria-hidden="true">+</span>גבייה חדשה</button>
+      <button type="button" class="quick-btn pink" data-action="goto" data-id="specials"><span aria-hidden="true">⚠</span>גבייה חריגה${openSpecials.length ? `<small>${openSpecials.length} פתוחות</small>` : ''}</button>
       <button type="button" class="quick-btn green" data-action="goto" data-id="receipts"><span aria-hidden="true">🧾</span>קבלות</button>
-      <button type="button" class="quick-btn amber" data-action="goto" data-id="tasks"><span aria-hidden="true">🔔</span>מטלות ותזכורות${openTasks ? `<small>${openTasks} פתוחות</small>` : ''}</button>
+      <button type="button" class="quick-btn amber" data-action="goto" data-id="tasks"><span aria-hidden="true">✓</span>מטלות${openTasks ? `<small>${openTasks} פתוחות</small>` : ''}</button>
     </section>
 
     <section class="metrics" aria-label="מדדים">
@@ -547,7 +573,7 @@
       const st = statusFor(a, month);
       if (f.status === 'paid' && st.key !== 'paid') return false;
       if (f.status === 'debt' && !isDebtor(st)) return false;
-      return !q || `${a.number} ${a.owner} ${a.tenant} ${a.phone} ${a.email}`.toLowerCase().includes(q);
+      return !q || `${a.label} ${a.owner} ${a.tenant} ${a.phone} ${a.email}`.toLowerCase().includes(q);
     });
     const all = state.apartments.map((a) => statusFor(a, month));
     const counts = { all: all.length, paid: all.filter((s) => s.key === 'paid').length, debt: all.filter(isDebtor).length };
@@ -576,7 +602,7 @@
               const lp = lastPayment(a.id, month);
               const rc = lp && validReceipt(lp.id);
               return `<tr class="row-${st.key}">
-                <td class="num-cell">${a.number}</td>
+                <td class="num-cell">${a.label}${splitTag(a)}</td>
                 <td>${esc(nameOf(a)) || '<span class="muted">לא הוזן</span>'}${a.phone ? `<small class="block"><a href="tel:${esc(a.phone)}" dir="ltr" class="phone">${esc(a.phone)}</a></small>` : ''}</td>
                 <td>${st.key === 'exempt' ? '—' : st.key === 'nofee' ? '<span class="muted">לא הוגדר</span>' : money(st.due)}</td>
                 <td>${st.paid ? money(st.paid) : '—'}${lp && lp.method ? `<small class="block muted">${esc(lp.method)}</small>` : ''}${lp && lp.group ? '<small class="block muted">חלק מטווח חודשים</small>' : ''}</td>
@@ -588,7 +614,7 @@
                     : `<button type="button" class="btn small primary" data-action="quick-pay" data-id="${a.id}">✓ שולם</button>`}
                   ${st.key === 'exempt' ? '' : `<button type="button" class="btn small ghost" data-action="new-payment" data-id="${a.id}">₪ סכום, תאריך, טווח</button>`}
                   ${rc ? `<button type="button" class="btn small ghost" data-action="open-receipt" data-id="${rc.id}">🧾 ${rc.no}</button>` : lp ? `<button type="button" class="btn small ghost" data-action="issue-receipt" data-id="${lp.id}">🧾 הפקה</button>` : ''}
-                  <button type="button" class="btn small ghost" data-action="edit-apartment" data-id="${a.id}" aria-label="עריכת דירה ${a.number}">✏️</button>
+                  <button type="button" class="btn small ghost" data-action="edit-apartment" data-id="${a.id}" aria-label="עריכת דירה ${a.label}">✏️</button>
                 </td></tr>`;
             }).join('') : emptyRow('אין דירות שמתאימות לסינון', 7)}
           </tbody>
@@ -602,10 +628,10 @@
         <table class="matrix">
           <thead><tr><th>דירה</th>${yearMonths.map((m) => `<th class="${m === month ? 'current' : ''}">${shortMonth(m)}</th>`).join('')}<th>סה"כ</th></tr></thead>
           <tbody>
-            ${state.apartments.map((a) => `<tr><th scope="row">${a.number}</th>${yearMonths.map((m) => {
+            ${state.apartments.map((a) => `<tr><th scope="row">${a.label}</th>${yearMonths.map((m) => {
               const st = statusFor(a, m);
               const mark = st.key === 'paid' ? '✓' : st.key === 'partial' ? '½' : st.key === 'exempt' ? '–' : '';
-              return `<td><button type="button" class="cell ${st.key}" data-action="toggle-pay" data-id="${a.id}" data-month="${m}" ${st.key === 'exempt' ? 'disabled' : ''} aria-label="דירה ${a.number}, ${monthName(m)}: ${st.label}">${mark}</button></td>`;
+              return `<td><button type="button" class="cell ${st.key}" data-action="toggle-pay" data-id="${a.id}" data-month="${m}" ${st.key === 'exempt' ? 'disabled' : ''} aria-label="דירה ${a.label}, ${monthName(m)}: ${st.label}">${mark}</button></td>`;
             }).join('')}<td class="sum">${money(yearMonths.reduce((s, m) => s + paidFor(a.id, m), 0))}</td></tr>`).join('')}
           </tbody>
         </table>
@@ -646,7 +672,7 @@
       if (f.type === 'range' && !r.range) return false;
       if (f.kind !== 'all' && r.kind !== f.kind) return false;
       if (f.period === 'month' && !r.months.includes(month)) return false;
-      if (q) { const a = aptById(r.aptId) || {}; if (!`${a.number} ${nameOf(a)} ${a.phone}`.toLowerCase().includes(q)) return false; }
+      if (q) { const a = aptById(r.aptId) || {}; if (!`${a.label} ${nameOf(a)} ${a.phone}`.toLowerCase().includes(q)) return false; }
       return true;
     });
     const notSent = rows.filter((r) => { const rc = rowReceipt(r); return !rc || !rc.sentAt; }).length;
@@ -670,20 +696,24 @@
       <p class="total-line">${countLabel(rows.length, 'תשלום אחד', 'תשלומים')} · ${money(rows.reduce((t, r) => t + r.amount, 0))}${notSent ? ` · <span class="badge unpaid">${notSent} עוד לא נשלחו</span>` : ''}</p>
       <div class="table-wrap">
         <table class="data receipts-table">
-          <thead><tr><th>דירה</th><th>שם</th><th>טלפון</th><th>סוג</th><th>עבור</th><th>סכום</th><th>קבלה</th><th class="actions-col"></th></tr></thead>
+          <thead><tr><th>דירה</th><th>שם</th><th>טלפון</th><th>סוג</th><th>עבור</th><th>סכום</th><th>קבלה</th><th>סטטוס</th><th class="actions-col"></th></tr></thead>
           <tbody>${rows.length ? rows.map((r) => {
             const a = aptById(r.aptId) || {};
             const rc = rowReceipt(r);
             return `<tr>
-              <td class="num-cell">${a.number}</td><td>${esc(nameOf(a)) || '<span class="muted">—</span>'}</td>
+              <td class="num-cell">${a.label}${splitTag(a)}</td><td>${esc(nameOf(a)) || '<span class="muted">—</span>'}</td>
               <td>${a.phone ? `<span dir="ltr" class="phone">${esc(a.phone)}</span>` : '<button type="button" class="btn small ghost" data-action="edit-apartment" data-id="' + a.id + '">+ טלפון</button>'}</td>
               <td>${kindTag(r.kind)}${r.range ? ' <span class="kind-tag range">טווח</span>' : ''}</td>
               <td>${esc(r.label)}<small class="block muted">שולם ${fmtDate(r.date)}${r.method ? ' · ' + esc(r.method) : ''}</small></td>
               <td class="amount in">${money(r.amount)}</td>
-              <td>${rc ? `<button type="button" class="btn small ghost" data-action="open-receipt" data-id="${rc.id}">${rc.no}</button>${rc.sentAt ? '<small class="block sent">✓ נשלחה</small>' : ''}` : '<span class="muted">לא הופקה</span>'}</td>
-              <td class="actions-col"><button type="button" class="btn small wa" data-action="send-receipt" data-id="${esc(r.key)}" data-kind="${r.kind}">💬 ${rc ? 'שליחה' : 'הפקה ושליחה'}</button></td>
+              <td>${rc ? `<button type="button" class="btn small ghost" data-action="open-receipt" data-id="${rc.id}">${rc.no}</button>${rc.file ? `<button type="button" class="btn small ghost" data-action="receipt-file" data-id="${rc.id}" title="${esc(rc.file.name)}">📎</button>` : ''}` : '<span class="muted">לא הופקה</span>'}</td>
+              <td>${rc && rc.sentAt ? '<span class="badge paid">✓ נשלחה</span>' : rc ? '<span class="badge ready">מוכן לשליחה</span>' : '<span class="badge nofee">טרם הופקה</span>'}</td>
+              <td class="actions-col"><div class="row-actions">
+                <button type="button" class="btn small ghost" data-action="receipt-pdf" data-id="${esc(r.key)}" data-kind="${r.kind}">📄 PDF</button>
+                <button type="button" class="btn small ghost" data-action="receipt-upload" data-id="${esc(r.key)}" data-kind="${r.kind}">📎 העלאת קבלה</button>
+                <button type="button" class="btn small wa" data-action="send-receipt" data-id="${esc(r.key)}" data-kind="${r.kind}">💬 שליחת קבלה</button></div></td>
             </tr>`;
-          }).join('') : emptyRow(f.period === 'month' ? `אין תשלומים ב${monthName(month)} בסינון הזה` : 'אין תשלומים בסינון הזה', 8)}</tbody>
+          }).join('') : emptyRow(f.period === 'month' ? `אין תשלומים ב${monthName(month)} בסינון הזה` : 'אין תשלומים בסינון הזה', 9)}</tbody>
         </table>
       </div>
     </section>
@@ -709,13 +739,13 @@
     }).filter((x) => x.amount > 0 || x.nofee);
   }
   const debtPeriod = (x) => (x.months.length === 1 ? monthName(x.months[0]) : `${x.months.length} חודשים (${x.months.map(shortMonth).join(', ')})`);
-  const debtText = (x) => M.reminderText({ name: nameOf(x.a), aptNumber: x.a.number, period: debtPeriod(x), amount: x.amount, kind: 'monthly', dueDay: state.settings.dueDay, settings: state.settings });
+  const debtText = (x) => M.reminderText({ name: nameOf(x.a), aptNumber: x.a.label, period: debtPeriod(x), amount: x.amount, kind: 'monthly', dueDay: state.settings.dueDay, settings: state.settings });
 
   function renderTasks() {
     const scope = filters.debt.scope;
     const list = debtorsList();
     const sendable = list.filter((x) => x.amount > 0);
-    const allText = sendable.map((x) => `דירה ${x.a.number}${nameOf(x.a) ? ' (' + nameOf(x.a) + ')' : ''}: ${money(x.amount)} · ${debtPeriod(x)}`).join('\n');
+    const allText = sendable.map((x) => `דירה ${x.a.label}${nameOf(x.a) ? ' (' + nameOf(x.a) + ')' : ''}: ${money(x.amount)} · ${debtPeriod(x)}`).join('\n');
     const start = trackingStart();
     const specialsOpen = state.specials.filter((s) => s.status !== 'closed' && specialTotals(s).debt > 0);
     const cols = [['todo', 'לביצוע'], ['doing', 'בתהליך'], ['done', 'הושלם']];
@@ -739,9 +769,9 @@
         </div>
         <ul class="debtors">
           ${list.map((x) => `<li>
-            <div class="debtor-info"><strong>דירה ${x.a.number}${nameOf(x.a) ? ' · ' + esc(nameOf(x.a)) : ''}</strong>
+            <div class="debtor-info"><strong>דירה ${x.a.label}${nameOf(x.a) ? ' · ' + esc(nameOf(x.a)) : ''}</strong>
               <small>${x.nofee ? 'לא הוגדר סכום לדירה' : `${money(x.amount)} · ${esc(debtPeriod(x))}`}${x.a.phone ? ` · <span dir="ltr" class="phone">${esc(x.a.phone)}</span>` : ' · אין טלפון'}</small></div>
-            <div class="row-actions">${x.nofee ? '<button type="button" class="btn small ghost" data-action="edit-settings">הגדרת סכום</button>' : waButtons(x.a, debtText(x), `תזכורת תשלום ועד הבית, דירה ${x.a.number}`)}
+            <div class="row-actions">${x.nofee ? '<button type="button" class="btn small ghost" data-action="edit-settings">הגדרת סכום</button>' : waButtons(x.a, debtText(x), `תזכורת תשלום ועד הבית, דירה ${x.a.label}`)}
               ${scope === 'month' && !x.nofee ? `<button type="button" class="btn small primary" data-action="quick-pay" data-id="${x.a.id}">✓ שולם</button>` : ''}</div>
           </li>`).join('')}
         </ul>` : '<p class="empty">אין חייבים 🎉</p>'}
@@ -801,7 +831,7 @@
     const f = filters.payments;
     const shown = rows.filter((x) => f.status === 'all' || (f.status === 'paid' ? x.s.key === 'paid' : x.s.debt > 0 || x.s.key === 'nofee'));
     const debtors = rows.filter((x) => x.s.debt > 0);
-    const textFor = (x) => M.reminderText({ name: nameOf(x.a), aptNumber: x.a.number, period: `גבייה חריגה: ${sp.title}`, amount: x.s.debt, kind: 'special', settings: state.settings });
+    const textFor = (x) => M.reminderText({ name: nameOf(x.a), aptNumber: x.a.label, period: `גבייה חריגה: ${sp.title}`, amount: x.s.debt, kind: 'special', settings: state.settings });
     const spent = state.expenses.filter((e) => e.fund === sp.id);
     const counts = { all: rows.length, paid: rows.filter((x) => x.s.key === 'paid').length, debt: rows.filter((x) => x.s.debt > 0 || x.s.key === 'nofee').length };
     return `
@@ -820,8 +850,8 @@
         ${metric('🏦', 'יתרת הקופה', money(st.balance), st.spent ? `הוצאות ${money(st.spent)}` : sp.dueDate ? `עד ${fmtDate(sp.dueDate)}` : '', 'indigo')}
       </div>
       <div class="apt-grid">${rows.map(({ a, s }) => `
-        <button type="button" class="apt-tile ${s.key}" data-action="toggle-special-pay" data-id="${a.id}" ${s.key === 'exempt' ? 'disabled' : ''} aria-label="דירה ${a.number}: ${s.label}">
-          <span class="apt-num">${a.number}</span><span class="apt-owner">${esc(nameOf(a)) || '&nbsp;'}</span>
+        <button type="button" class="apt-tile ${s.key}" data-action="toggle-special-pay" data-id="${a.id}" ${s.key === 'exempt' ? 'disabled' : ''} aria-label="דירה ${a.label}: ${s.label}">
+          <span class="apt-num">${a.label}</span><span class="apt-owner">${esc(nameOf(a)) || '&nbsp;'}</span>
           <span class="apt-status">${s.key === 'paid' ? '✓ ' : ''}${s.label}</span><span class="apt-sub">${statusSub(s)}</span></button>`).join('')}</div>
     </section>
 
@@ -833,17 +863,17 @@
         <tbody>${shown.map(({ a, s }) => {
           const p = specialPaymentsFor(sp, a.id).slice(-1)[0];
           const rc = p && validReceipt(p.id);
-          return `<tr><td class="num-cell">${a.number}</td><td>${esc(nameOf(a))}</td><td>${s.key === 'exempt' ? '—' : money(s.due)}</td><td>${s.paid ? money(s.paid) : '—'}${p ? `<small class="block muted">${fmtDate(p.date)}</small>` : ''}</td>
+          return `<tr><td class="num-cell">${a.label}${splitTag(a)}</td><td>${esc(nameOf(a))}</td><td>${s.key === 'exempt' ? '—' : money(s.due)}</td><td>${s.paid ? money(s.paid) : '—'}${p ? `<small class="block muted">${fmtDate(p.date)}</small>` : ''}</td>
             <td><span class="badge ${s.key}">${s.label}</span></td>
             <td class="actions-col">
               ${s.key === 'exempt' ? '' : s.key === 'paid' ? `<button type="button" class="btn small ghost" data-action="toggle-special-pay" data-id="${a.id}">✗ לא שולם</button>` : `<button type="button" class="btn small primary" data-action="new-payment" data-id="${a.id}" data-kind="${sp.id}">₪ תשלום</button>`}
-              ${s.debt > 0 ? waButtons(a, textFor({ a, s }), `תזכורת: ${sp.title}, דירה ${a.number}`) : ''}
+              ${s.debt > 0 ? waButtons(a, textFor({ a, s }), `תזכורת: ${sp.title}, דירה ${a.label}`) : ''}
               ${rc ? `<button type="button" class="btn small ghost" data-action="open-receipt" data-id="${rc.id}">🧾 ${rc.no}</button>` : p ? `<button type="button" class="btn small ghost" data-action="issue-special-receipt" data-id="${p.id}">🧾 הפקה</button>` : ''}
-              <button type="button" class="btn small ghost" data-action="special-apt-edit" data-id="${a.id}" aria-label="סכום לדירה ${a.number}">⚙️</button>
+              <button type="button" class="btn small ghost" data-action="special-apt-edit" data-id="${a.id}" aria-label="סכום לדירה ${a.label}">⚙️</button>
             </td></tr>`;
         }).join('') || emptyRow('אין דירות בסינון הזה', 6)}</tbody>
       </table></div>
-      ${debtors.length ? `<div class="row-actions"><button type="button" class="btn small ghost" data-action="copy-text" data-text="${esc(`גבייה חריגה: ${sp.title}. טרם שילמו:\n` + debtors.map((x) => `דירה ${x.a.number}${nameOf(x.a) ? ' (' + nameOf(x.a) + ')' : ''}: ${money(x.s.debt)}`).join('\n'))}">📋 העתקת רשימת החייבים</button></div>` : ''}
+      ${debtors.length ? `<div class="row-actions"><button type="button" class="btn small ghost" data-action="copy-text" data-text="${esc(`גבייה חריגה: ${sp.title}. טרם שילמו:\n` + debtors.map((x) => `דירה ${x.a.label}${nameOf(x.a) ? ' (' + nameOf(x.a) + ')' : ''}: ${money(x.s.debt)}`).join('\n'))}">📋 העתקת רשימת החייבים</button></div>` : ''}
     </section>
 
     ${spent.length ? `<section class="panel"><div class="panel-head"><h2>הוצאות מהקופה</h2></div><ul class="simple-list">${spent.map((e) => `<li data-action="edit-expense" data-id="${e.id}" tabindex="0" role="button"><span><strong>${esc(e.description)}</strong><small>${fmtDate(e.date)}${e.vendor ? ' · ' + esc(e.vendor) : ''}</small></span><span class="amount out">${money(e.amount)}</span></li>`).join('')}</ul></section>` : ''}`;
@@ -967,12 +997,12 @@
       </dl>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>דיירים: דירות 1–${state.apartments.length}</h2><span class="hint">סכום ריק = ברירת המחדל של הבניין</span></div>
+      <div class="panel-head"><h2>דיירים: דירות 1–16 (${state.apartments.length} יחידות)</h2><span class="hint">סכום ריק = ברירת המחדל של הבניין</span></div>
       <div class="table-wrap"><table class="data">
         <thead><tr><th>דירה</th><th>קומה</th><th>בעלים</th><th>שוכר</th><th>טלפון</th><th>אימייל</th><th>דמי ועד</th><th class="actions-col"></th></tr></thead>
-        <tbody>${state.apartments.map((a) => `<tr><td class="num-cell">${a.number}</td><td>${esc(a.floor)}</td><td>${esc(a.owner)}</td><td>${esc(a.tenant)}</td><td><span dir="ltr" class="phone">${esc(a.phone)}</span></td><td><small>${esc(a.email)}</small></td>
+        <tbody>${state.apartments.map((a) => `<tr><td class="num-cell">${a.label}${splitTag(a)}</td><td>${esc(a.floor)}</td><td>${esc(a.owner)}</td><td>${esc(a.tenant)}</td><td><span dir="ltr" class="phone">${esc(a.phone)}</span></td><td><small>${esc(a.email)}</small></td>
           <td>${a.exempt ? '<span class="badge exempt">פטור</span>' : hasOwnFee(a) ? money(a.monthlyFee) : `<span class="muted">${num(s.monthlyFee) ? money(s.monthlyFee) : '—'}</span>`}</td>
-          <td class="actions-col"><button type="button" class="btn small ghost" data-action="edit-apartment" data-id="${a.id}" aria-label="עריכת דירה ${a.number}">✏️</button></td></tr>`).join('')}</tbody>
+          <td class="actions-col"><button type="button" class="btn small ghost" data-action="edit-apartment" data-id="${a.id}" aria-label="עריכת דירה ${a.label}">✏️</button></td></tr>`).join('')}</tbody>
       </table></div>
     </section>
     <section class="panel">
@@ -1036,7 +1066,7 @@
       <div class="panel-head"><h2>4. מצב הגבייה: ${monthName(month)}</h2><span class="hint">אפשר להחליף חודש בבורר למעלה</span></div>
       <p class="total-line"><span class="badge paid">שילמו: ${paid.length}</span> <span class="badge unpaid">חייבות: ${owe.length}</span> ${statuses.some((x) => x.st.key === 'exempt') ? `<span class="badge exempt">פטורות: ${statuses.filter((x) => x.st.key === 'exempt').length}</span>` : ''}</p>
       <div class="table-wrap"><table class="data"><thead><tr><th>דירה</th><th>דייר</th><th>סטטוס</th><th>לתשלום</th><th>שולם</th><th>תאריך</th><th>קבלה</th></tr></thead><tbody>
-        ${statuses.map(({ a, st, lp }) => { const rc = lp && validReceipt(lp.id); return `<tr class="row-${st.key}"><td class="num-cell">${a.number}</td><td>${esc(nameOf(a))}</td><td><span class="badge ${st.key}">${st.label}</span></td>
+        ${statuses.map(({ a, st, lp }) => { const rc = lp && validReceipt(lp.id); return `<tr class="row-${st.key}"><td class="num-cell">${a.label}${splitTag(a)}</td><td>${esc(nameOf(a))}</td><td><span class="badge ${st.key}">${st.label}</span></td>
           <td>${st.due ? money(st.due) : '—'}</td><td>${st.paid ? money(st.paid) : '—'}</td><td>${lp ? fmtDate(lp.date) : '—'}</td>
           <td>${rc ? `<button type="button" class="btn small ghost" data-action="open-receipt" data-id="${rc.id}">${rc.no}</button>` : '—'}</td></tr>`; }).join('')}
       </tbody></table></div>
@@ -1065,7 +1095,7 @@
     $('#month-label').textContent = monthName(month);
     $('#month-bar').hidden = NO_MONTH.includes(view) && !(view === 'specials' && false);
     $('#building-title').textContent = state.settings.buildingName || 'ועד הבית';
-    $('#building-sub').textContent = `${state.apartments.length} דירות · ${state.settings.address || ''}`;
+    $('#building-sub').textContent = `16 דירות · ${state.apartments.length} יחידות ·${state.settings.address || ''}`;
     document.title = state.settings.buildingName || 'ועד הבית';
     const active = document.activeElement;
     const focusKey = active && active.dataset ? active.dataset.filter : null;
@@ -1234,11 +1264,11 @@
     if (st.key === 'exempt') return;
     if (st.key === 'paid') {
       const recs = specialPaymentsFor(sp, aptId);
-      if (!confirm(`לסמן שדירה ${apt.number} לא שילמה עבור "${sp.title}"? ${money(st.paid)} יימחקו והקבלה תסומן כמבוטלת.`)) return;
+      if (!confirm(`לסמן שדירה ${apt.label} לא שילמה עבור "${sp.title}"? ${money(st.paid)} יימחקו והקבלה תסומן כמבוטלת.`)) return;
       state.specialPayments = state.specialPayments.filter((p) => !recs.includes(p));
       const cancelled = cancelReceiptsFor(recs.map((p) => p.id));
       persist(); render();
-      toast(`דירה ${apt.number} סומנה כלא שילמה`, 5000, () => { state.specialPayments.push(...recs); restoreReceipts(cancelled); persist(); render(); });
+      toast(`דירה ${apt.label} סומנה כלא שילמה`, 5000, () => { state.specialPayments.push(...recs); restoreReceipts(cancelled); persist(); render(); });
       return;
     }
     if (st.key === 'nofee') return openPaymentForm({ aptId, kind: sp.id });
@@ -1256,11 +1286,11 @@
         { name: 'purpose', label: 'מטרה / פירוט', type: 'textarea', value: base.purpose, wide: true },
         { name: 'amountPerApt', label: 'סכום לכל דירה (₪)', type: 'number', value: num(base.amountPerApt) || '', min: 0, help: 'אפשר לשנות לדירה מסוימת במסך הגבייה' },
         { name: 'dueDate', label: 'לתשלום עד', type: 'date', value: base.dueDate },
-        { name: 'excluded', label: 'דירות שלא משתתפות', value: (base.excluded || []).join(', '), placeholder: 'למשל: 12', help: 'מספרי דירות מופרדים בפסיק' },
+        { name: 'excluded', label: 'דירות שלא משתתפות', value: (base.excluded || []).map(excludedLabel).join(', '), placeholder: 'למשל: 12 או 4ב', help: 'מספרי דירות או יחידות (4א, 4ב) מופרדים בפסיק' },
         { name: 'status', label: 'מצב', type: 'select', value: base.status, options: [['open', 'פתוחה'], ['closed', 'סגורה']] },
       ],
       onSave: (v) => {
-        const excluded = v.excluded.split(/[,\s]+/).map(Number).filter((n) => n >= 1 && n <= state.apartments.length);
+        const excluded = parseExcluded(v.excluded);
         const rec = { title: v.title, purpose: v.purpose, amountPerApt: num(v.amountPerApt), dueDate: v.dueDate, excluded, status: v.status };
         if (s0) Object.assign(s0, rec);
         else {
@@ -1286,18 +1316,20 @@
   function specialAptEdit(aptId) {
     const sp = specialById(activeSpecial);
     const apt = aptById(aptId);
-    const o = sp.overrides && sp.overrides[apt.number];
+    const o = spOverride(sp, apt);
     openForm({
-      title: `${sp.title}: דירה ${apt.number}`,
+      title: `${sp.title}: דירה ${apt.label}`,
       fields: [
         { name: 'amount', label: 'סכום לדירה הזו (₪)', type: 'number', value: o !== undefined ? o : '', min: 0, help: `ריק = הסכום הרגיל (${money(sp.amountPerApt)})` },
-        { name: 'excluded', label: 'הדירה לא משתתפת בגבייה הזו', type: 'checkbox', value: (sp.excluded || []).includes(apt.number) },
+        { name: 'excluded', label: 'הדירה לא משתתפת בגבייה הזו', type: 'checkbox', value: spExcluded(sp, apt) },
       ],
       onSave: (v) => {
         sp.overrides = sp.overrides || {};
-        if (v.amount === '') delete sp.overrides[apt.number]; else sp.overrides[apt.number] = num(v.amount);
-        sp.excluded = (sp.excluded || []).filter((n) => n !== apt.number);
-        if (v.excluded) sp.excluded.push(apt.number);
+        sp.overrides = sp.overrides || {};
+        if (!apt.split) delete sp.overrides[apt.number];
+        if (v.amount === '') delete sp.overrides[apt.id]; else sp.overrides[apt.id] = num(v.amount);
+        sp.excluded = (sp.excluded || []).filter((n) => n !== apt.id && n !== apt.number);
+        if (v.excluded) sp.excluded.push(apt.id);
       },
     });
   }
@@ -1307,7 +1339,7 @@
     const a = aptById(id);
     const history = state.payments.filter((p) => p.aptId === id).sort((x, y) => y.month.localeCompare(x.month) || (y.date || '').localeCompare(x.date || '')).slice(0, 24);
     openForm({
-      title: `דירה ${a.number}`,
+      title: `דירה ${a.label}`,
       fields: [
         { name: 'owner', label: 'בעלים', value: a.owner },
         { name: 'tenant', label: 'שוכר (אם יש)', value: a.tenant },
@@ -1527,7 +1559,7 @@
     rows.push(['דירה', 'בעלים', 'שוכר', 'טלפון', 'דמי ועד', ...ms.map(shortMonth), 'סה"כ', 'חוב מצטבר']);
     for (const a of state.apartments) {
       const vals = ms.map((m) => paidFor(a.id, m));
-      rows.push([a.number, a.owner, a.tenant, a.phone, a.exempt ? 'פטור' : feeFor(a), ...vals.map((v) => v || ''), vals.reduce((s, v) => s + v, 0), cumulativeDebt(a, curMonth()).amount]);
+      rows.push([a.label, a.owner, a.tenant, a.phone, a.exempt ? 'פטור' : feeFor(a), ...vals.map((v) => v || ''), vals.reduce((s, v) => s + v, 0), cumulativeDebt(a, curMonth()).amount]);
     }
     rows.push([]);
     rows.push(['כל התשלומים']);
@@ -1538,7 +1570,7 @@
       rows.push([]);
       rows.push([`גבייה חריגה: ${sp.title}`, `נאסף ${st.collected} מתוך ${st.expected}`, `${st.pct}%`, `הוצאות ${st.spent}`, `יתרה ${st.balance}`]);
       rows.push(['דירה', 'דייר', 'לתשלום', 'שולם', 'סטטוס']);
-      state.apartments.forEach((a) => { const s = specialStatus(sp, a); rows.push([a.number, nameOf(a), s.due, s.paid, s.label]); });
+      state.apartments.forEach((a) => { const s = specialStatus(sp, a); rows.push([a.label, nameOf(a), s.due, s.paid, s.label]); });
     }
     rows.push([]);
     rows.push(['הוצאות']);
@@ -1622,8 +1654,8 @@
       if (i >= queue.length) return toast('נשלחו כל התזכורות');
       const x = queue[i++];
       window.open(M.whatsappLink(x.a.phone, debtText(x)), '_blank', 'noopener');
-      if (i < queue.length) toast(`נפתחה תזכורת לדירה ${x.a.number} (${i}/${queue.length})`, 60000, null, { label: `הבא: דירה ${queue[i].a.number}`, fn: next });
-      else toast(`נפתחה התזכורת האחרונה (דירה ${x.a.number})`);
+      if (i < queue.length) toast(`נפתחה תזכורת לדירה ${x.a.label} (${i}/${queue.length})`, 60000, null, { label: `הבא: דירה ${queue[i].a.label}`, fn: next });
+      else toast(`נפתחה התזכורת האחרונה (דירה ${x.a.label})`);
     };
     next();
   }
@@ -1676,6 +1708,45 @@
       let r = rowReceipt(row);
       if (!r) { r = issueReceipt({ kind: row.kind, payments: row.payments, special: row.special }); persist(); }
       sendReceiptWA(r);
+    },
+    // PDF: הקבלה נפתחת בחלון ההדפסה, ושם בוחרים "שמירה כ-PDF"
+    'receipt-pdf': (key, el) => {
+      const row = findRow(key, el.dataset.kind);
+      if (!row) return;
+      let r = rowReceipt(row);
+      if (!r) { r = issueReceipt({ kind: row.kind, payments: row.payments, special: row.special }); persist(); render(); }
+      printHTML(M.receiptHTML(r, state.settings));
+    },
+    // העלאת קובץ קבלה (PDF או תמונה) שהופק מחוץ לאפליקציה; נשמר במכשיר בלבד
+    'receipt-upload': (key, el) => {
+      const row = findRow(key, el.dataset.kind);
+      if (!row) return;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'application/pdf,image/*';
+      input.addEventListener('change', () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) { toast('הקובץ גדול מדי (עד 2MB)'); return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+          let r = rowReceipt(row);
+          if (!r) r = issueReceipt({ kind: row.kind, payments: row.payments, special: row.special });
+          try { localStorage.setItem(RECEIPT_FILE_PREFIX + r.id, JSON.stringify({ name: file.name, type: file.type, data: reader.result })); }
+          catch (e) { toast('אין מספיק מקום במכשיר לשמירת הקובץ'); return; }
+          r.file = { name: file.name, uploadedAt: new Date().toISOString() };
+          persist(); render();
+          toast(`הקובץ ${file.name} צורף לקבלה ${r.no}`);
+        };
+        reader.readAsDataURL(file);
+      });
+      input.click();
+    },
+    'receipt-file': (id) => {
+      const f = JSON.parse(localStorage.getItem(RECEIPT_FILE_PREFIX + id) || 'null');
+      if (!f) { toast('הקובץ לא נמצא במכשיר הזה'); return; }
+      const a = document.createElement('a');
+      a.href = f.data; a.download = f.name; a.click();
     },
     'open-receipt': (id) => { const r = state.receipts.find((x) => x.id === id); if (r) { if (modal.open) modal.close(); openReceipt(r); } },
     'send-wa': (id, el) => window.open(M.whatsappLink((aptById(id) || {}).phone, el.dataset.text), '_blank', 'noopener'),
