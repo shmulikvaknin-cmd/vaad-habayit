@@ -1,12 +1,13 @@
 /* Service worker בסיסי: שומר את קבצי האפליקציה כדי שתיפתח גם בלי אינטרנט.
  * הנתונים עצמם נשמרים ב-localStorage ולא עוברים דרכו.
  * בכל שינוי בקבצים מעלים את מספר הגרסה כדי שהמטמון יתעדכן. */
-const CACHE = 'vaad-habayit-v1';
+const CACHE = 'vaad-habayit-v2';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './js/store.js',
+  './js/messages.js',
   './js/app.js',
   './manifest.json',
   './icons/icon.svg',
