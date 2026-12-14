@@ -1222,7 +1222,22 @@
     const apt = aptById(r.aptId) || {};
     $('#receipt-body').innerHTML = M.receiptHTML(r, state.settings);
     $('#receipt-to').textContent = apt.phone ? `לשליחה ל-${apt.phone}${apt.email ? ' · ' + apt.email : ''}` : 'אין טלפון לדירה: וואטסאפ ייפתח עם בחירת איש קשר. אפשר להוסיף טלפון בעריכת הדירה.';
+    $('#receipt-cancel').hidden = r.status === 'cancelled';
     if (!rmodal.open) rmodal.showModal();
+  }
+  // ביטול קבלה בלבד: התשלום נשאר רשום, והקבלה מסומנת "בוטלה" ולא נמחקת.
+  // אחרי הביטול אפשר להפיק לאותו תשלום קבלה חדשה (עם מספר חדש).
+  function cancelReceipt(r) {
+    if (!r || r.status === 'cancelled') return;
+    if (!confirm(`לבטל את קבלה מס' ${r.no} (דירה ${r.aptNumber}, ${money(r.amount)})?\nהתשלום נשאר רשום. הקבלה תסומן "בוטלה", ואפשר להפיק במקומה קבלה חדשה.`)) return;
+    r.status = 'cancelled';
+    r.cancelledAt = new Date().toISOString();
+    persist(); render(); openReceipt(r);
+    toast(`קבלה ${r.no} בוטלה`, 6000, () => {
+      r.status = 'valid'; delete r.cancelledAt;
+      persist(); render();
+      if (rmodal.open && currentReceipt === r) openReceipt(r);
+    });
   }
   // שליחת הקבלה כקובץ PDF.
   // בטלפון: חלון השיתוף של המכשיר נפתח עם הקובץ מצורף, ובוחרים בו את וואטסאפ ואת הדייר.
@@ -1258,6 +1273,7 @@
     toast('הקבלה נשמרה כקובץ PDF.');
   });
   $('#receipt-copy').addEventListener('click', () => copyText(M.receiptText(currentReceipt, state.settings)));
+  $('#receipt-cancel').addEventListener('click', () => cancelReceipt(currentReceipt));
 
   function printHTML(html) {
     const area = $('#print-area');
