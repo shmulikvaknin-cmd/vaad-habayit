@@ -339,10 +339,18 @@
             const ms = monthsBetween(f('from').value, f('to').value);
             if (apt.exempt) summary = 'הדירה פטורה מדמי ועד.';
             else {
-              const debt = ms.reduce((s, m) => s + statusFor(apt, m).debt, 0);
+              // הסכום מחושב לבד: מה שנשאר לשלם בכל חודש בטווח (תעריף היחידה פחות מה שכבר שולם)
               const fee = feeFor(apt);
-              suggested = debt || (fee ? '' : '');
-              summary = `${ms.length === 1 ? 'חודש אחד' : ms.length + ' חודשים'} (${periodLabel(ms)}) · ${fee ? `דמי ועד ${money(fee)} לחודש · חוב בטווח ${money(debt)}` : 'לא הוגדרו דמי ועד: הזן סכום'}`;
+              const open = ms.map((m) => ({ m, debt: statusFor(apt, m).debt })).filter((x) => x.debt > 0);
+              const debt = round2(open.reduce((s, x) => s + x.debt, 0));
+              const paidMonths = ms.length - open.length;
+              suggested = debt || '';
+              if (!fee) summary = 'לא הוגדרו דמי ועד ליחידה: יש להזין סכום';
+              else {
+                const allFull = open.every((x) => x.debt === fee);
+                const calc = allFull && open.length ? `${open.length} × ${money(fee)} = ${money(debt)}` : `לתשלום ${money(debt)}`;
+                summary = `${periodLabel(ms)} · ${calc}${paidMonths ? ` · ${countLabel(paidMonths, 'חודש אחד כבר שולם', 'חודשים כבר שולמו')}` : ''}`;
+              }
             }
           } else if (apt && !monthly) {
             const sp = specialById(k);
@@ -353,7 +361,8 @@
           if (!touched) f('amount').value = suggested;
           $('#pay-summary').textContent = summary;
         };
-        ['apt', 'kind', 'from', 'to'].forEach((n) => f(n).addEventListener('change', refresh));
+        // כל שינוי בדייר, בסוג או בטווח מחשב מחדש את הסכום, גם אם הוזן סכום ידני קודם
+        ['apt', 'kind', 'from', 'to'].forEach((n) => ['change', 'input'].forEach((ev) => f(n).addEventListener(ev, () => { touched = false; refresh(); })));
         refresh();
         if (aptId) f('amount').focus();
       },
@@ -1215,12 +1224,28 @@
     $('#receipt-to').textContent = apt.phone ? `לשליחה ל-${apt.phone}${apt.email ? ' · ' + apt.email : ''}` : 'אין טלפון לדירה: וואטסאפ ייפתח עם בחירת איש קשר. אפשר להוסיף טלפון בעריכת הדירה.';
     if (!rmodal.open) rmodal.showModal();
   }
+  // שליחת הקבלה כקובץ PDF.
+  // בטלפון: חלון השיתוף של המכשיר נפתח עם הקובץ מצורף, ובוחרים בו את וואטסאפ ואת הדייר.
+  // במחשב (אין שיתוף קבצים): הקובץ יורד, ווואטסאפ נפתח עם ההודעה; את הקובץ מצרפים בגרירה.
   function sendReceiptWA(r) {
     const apt = aptById(r.aptId) || {};
-    window.open(M.whatsappLink(apt.phone, M.receiptText(r, state.settings)), '_blank', 'noopener');
-    r.sentAt = new Date().toISOString();
-    persist(); render();
+    const markSent = () => { r.sentAt = new Date().toISOString(); persist(); render(); };
+    let file;
+    try { file = window.ReceiptPDF.file(r, state.settings); }
+    catch (e) { console.error(e); toast('יצירת קובץ ה-PDF נכשלה. נשלחת הודעה בלי קובץ.'); window.open(M.whatsappLink(apt.phone, M.receiptText(r, state.settings)), '_blank', 'noopener'); markSent(); return; }
+    const text = M.receiptShareText(r, state.settings);
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: `קבלה מס' ${r.no}`, text })
+        .then(markSent)
+        .catch((e) => { if (e && e.name !== 'AbortError') toast('השיתוף נכשל. אפשר להוריד את ה-PDF ולצרף אותו ידנית.'); });
+      return;
+    }
+    download(file.name, file, 'application/pdf');
+    window.open(M.whatsappLink(apt.phone, text), '_blank', 'noopener');
+    toast('קובץ ה-PDF ירד למחשב. גררו אותו לשיחה בוואטסאפ כדי לצרף אותו.', 9000);
+    markSent();
   }
+  const downloadReceiptPDF = (r) => { const f = window.ReceiptPDF.file(r, state.settings); download(f.name, f, 'application/pdf'); };
   $('#receipt-close').addEventListener('click', () => rmodal.close());
   $('#receipt-wa').addEventListener('click', () => sendReceiptWA(currentReceipt));
   $('#receipt-mail').addEventListener('click', () => {
@@ -1229,10 +1254,8 @@
   });
   $('#receipt-print').addEventListener('click', () => printHTML($('#receipt-body').innerHTML));
   $('#receipt-save').addEventListener('click', () => {
-    const css = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules].map((r) => r.cssText); } catch (e) { return []; } })
-      .filter((t) => /receipt-doc|\.r-/.test(t)).join('\n');
-    download(`קבלה-${currentReceipt.no}-דירה-${currentReceipt.aptNumber}.html`, M.receiptFile(currentReceipt, state.settings, css), 'text/html;charset=utf-8');
-    toast('הקבלה נשמרה כקובץ. אפשר לפתוח אותה ולשמור כ-PDF דרך הדפסה.');
+    downloadReceiptPDF(currentReceipt);
+    toast('הקבלה נשמרה כקובץ PDF.');
   });
   $('#receipt-copy').addEventListener('click', () => copyText(M.receiptText(currentReceipt, state.settings)));
 
@@ -1715,7 +1738,7 @@
       if (!row) return;
       let r = rowReceipt(row);
       if (!r) { r = issueReceipt({ kind: row.kind, payments: row.payments, special: row.special }); persist(); render(); }
-      printHTML(M.receiptHTML(r, state.settings));
+      downloadReceiptPDF(r);
     },
     // העלאת קובץ קבלה (PDF או תמונה) שהופק מחוץ לאפליקציה; נשמר במכשיר בלבד
     'receipt-upload': (key, el) => {
