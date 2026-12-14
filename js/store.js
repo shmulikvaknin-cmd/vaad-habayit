@@ -163,7 +163,7 @@
     return {
       schemaVersion: SCHEMA_VERSION,
       settings: {
-        buildingName: 'ועד הבית',
+        buildingName: 'ועד בית',
         address: 'הגדוד העברי 48, ראשון לציון',
         monthlyFee: TARIFFS.defaultFee,
         openingBalance: 0,
@@ -858,6 +858,7 @@
     const d = emptyState().settings;
     for (const [k, v] of Object.entries(ext.settings)) {
       if (k === 'receiptCounter') { state.settings.receiptCounter = Math.max(num(state.settings.receiptCounter), num(v)); continue; }
+      if (k === 'buildingName' && state.meta.nameAnd12Fixed) continue;
       if (state.settings[k] === d[k] || state.settings[k] === undefined) state.settings[k] = v;
     }
 
@@ -936,6 +937,20 @@
 
     // תעריפים לכל יחידה (פעם אחת)
     changes.push(...applyTariffs(state));
+
+    // שם הבניין "ועד בית" ודירה 12 משלמת 125 ₪ (פעם אחת; אחר כך אפשר לשנות בהגדרות)
+    if (!state.meta.nameAnd12Fixed) {
+      state.meta.nameAnd12Fixed = 1;
+      if (['', 'וועד הבית', 'ועד הבית', 'וועד בית'].includes(str(state.settings.buildingName))) {
+        if (str(state.settings.buildingName)) changes.push(`שם הבניין: ועד בית (היה ${state.settings.buildingName})`);
+        state.settings.buildingName = 'ועד בית';
+      }
+      const a12 = state.apartments.find((a) => a.id === 'apt_12');
+      if (a12 && (a12.exempt || (a12.monthlyFee !== null && a12.monthlyFee !== undefined && num(a12.monthlyFee) !== TARIFFS.defaultFee))) {
+        changes.push(`דירה 12: תעריף ${TARIFFS.defaultFee} ₪ (היה ${a12.exempt ? 'פטור' : num(a12.monthlyFee) + ' ₪'})`);
+        a12.exempt = false; a12.monthlyFee = TARIFFS.defaultFee;
+      }
+    }
 
     // 7. רצף הקבלות ממשיך מהמספור של האפליקציה הקודמת
     if (num(state.settings.receiptCounter) < RECEIPT_FLOOR) {
