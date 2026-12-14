@@ -49,6 +49,16 @@
     ].join('\n');
   }
 
+  // הודעה קצרה שנשלחת יחד עם קובץ ה-PDF של הקבלה
+  function receiptShareText(r, settings) {
+    return [
+      `שלום ${r.name || 'לדיירי דירה ' + r.aptNumber},`,
+      `מצורפת קבלה מס' ${r.no} על תשלום ${r.period} בסך ${money(r.amount)}.`,
+      'תודה רבה!',
+      buildingLine(settings),
+    ].join('\n');
+  }
+
   function reminderText({ name, aptNumber, period, amount, kind, dueDay, settings }) {
     return [
       `שלום ${name || 'לדיירי דירה ' + aptNumber},`,
@@ -113,5 +123,5 @@
 <body>${receiptHTML(r, settings)}</body></html>`;
   }
 
-  window.Messages = { monthLabel, money, intlPhone, whatsappLink, mailLink, receiptText, reminderText, receiptHTML, receiptFile, buildingLine };
+  window.Messages = { monthLabel, money, intlPhone, whatsappLink, mailLink, receiptText, receiptShareText, reminderText, receiptHTML, receiptFile, buildingLine };
 })();
