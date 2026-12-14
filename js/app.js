@@ -59,6 +59,18 @@
     const a = ms[0], b = ms[ms.length - 1];
     return a.slice(0, 4) === b.slice(0, 4) ? `${HE[Number(a.slice(5)) - 1]}–${HE[Number(b.slice(5)) - 1]} ${a.slice(0, 4)}` : `${monthName(a)} – ${monthName(b)}`;
   }
+  // ---------- טווח "מחודש עד חודש" ----------
+  // משותף לכל המסכים שיש בהם בחירת טווח (קבלות, תזכורות, הוצאות), כדי לבחור פעם אחת
+  let range = (() => { try { const r = JSON.parse(sessionStorage.getItem('vaad:range')); if (r && /^\d{4}-\d{2}$/.test(r.from) && /^\d{4}-\d{2}$/.test(r.to)) return r; } catch (e) { /* ignore */ } return null; })()
+    || { from: `${month.slice(0, 4)}-01`, to: month };
+  const rangeFT = () => (range.from <= range.to ? { from: range.from, to: range.to } : { from: range.to, to: range.from });
+  const inRange = (m) => { const r = rangeFT(); return !!m && m >= r.from && m <= r.to; };
+  const rangeLabel = () => { const r = rangeFT(); return r.from === r.to ? monthName(r.from) : periodLabel([r.from, r.to]); };
+  const rangePicker = (extra = '') => `<div class="range-pick" role="group" aria-label="טווח חודשים">
+      <label>מחודש<input type="month" data-range="from" value="${range.from}"></label>
+      <label>עד חודש<input type="month" data-range="to" value="${range.to}"></label>
+      <span class="range-sum">${esc(rangeLabel())}${extra}</span></div>`;
+
   function addMonthsToDate(dateStr, n) {
     const [y, m, d] = dateStr.split('-').map(Number);
     const target = new Date(y, m - 1 + n, 1);
@@ -681,6 +693,7 @@
       if (f.type === 'range' && !r.range) return false;
       if (f.kind !== 'all' && r.kind !== f.kind) return false;
       if (f.period === 'month' && !r.months.includes(month)) return false;
+      if (f.period === 'range' && !r.months.some(inRange)) return false;
       if (q) { const a = aptById(r.aptId) || {}; if (!`${a.label} ${nameOf(a)} ${a.phone}`.toLowerCase().includes(q)) return false; }
       return true;
     });
@@ -699,9 +712,10 @@
       <div class="filters">
         <label>סוג תשלום${seg('type', [['all', 'הכל'], ['single', 'חודש בודד'], ['range', 'טווח חודשים']])}</label>
         <label>סוג גבייה${seg('kind', [['all', 'הכל'], ['monthly', 'חודשי'], ['special', 'חריגה']])}</label>
-        <label>חודש${seg('period', [['month', monthName(month)], ['all', 'כל החודשים']])}</label>
+        <label>חודש${seg('period', [['month', monthName(month)], ['range', 'מחודש עד חודש'], ['all', 'כל החודשים']])}</label>
         <label class="grow">חיפוש<input type="search" data-filter="receipts.q" value="${esc(f.q)}" placeholder="דירה, שם או טלפון"></label>
       </div>
+      ${f.period === 'range' ? rangePicker() : ''}
       <p class="total-line">${countLabel(rows.length, 'תשלום אחד', 'תשלומים')} · ${money(rows.reduce((t, r) => t + r.amount, 0))}${notSent ? ` · <span class="badge unpaid">${notSent} עוד לא נשלחו</span>` : ''}</p>
       <div class="table-wrap">
         <table class="data receipts-table">
@@ -722,7 +736,7 @@
                 <button type="button" class="btn small ghost" data-action="receipt-upload" data-id="${esc(r.key)}" data-kind="${r.kind}">📎 העלאת קבלה</button>
                 <button type="button" class="btn small wa" data-action="send-receipt" data-id="${esc(r.key)}" data-kind="${r.kind}">💬 שליחת קבלה</button></div></td>
             </tr>`;
-          }).join('') : emptyRow(f.period === 'month' ? `אין תשלומים ב${monthName(month)} בסינון הזה` : 'אין תשלומים בסינון הזה', 9)}</tbody>
+          }).join('') : emptyRow(f.period === 'month' ? `אין תשלומים ב${monthName(month)} בסינון הזה` : f.period === 'range' ? `אין תשלומים ב${rangeLabel()} בסינון הזה` : 'אין תשלומים בסינון הזה', 9)}</tbody>
         </table>
       </div>
     </section>
@@ -742,6 +756,18 @@
       if (scope === 'month') {
         const st = statusFor(a, month);
         return { a, amount: st.debt, months: isDebtor(st) ? [month] : [], nofee: st.key === 'nofee' };
+      }
+      if (scope === 'range') {
+        // חוב בחודשי הטווח בלבד; לא לפני תחילת המעקב ולא אחרי החודש הנוכחי
+        const r = rangeFT();
+        const start = trackingStart();
+        const from = start && start > r.from ? start : r.from;
+        const end = r.to < curMonth() ? r.to : curMonth();
+        const out = { a, amount: 0, months: [], nofee: false };
+        if (a.exempt || from > end) return out;
+        for (const m of monthsBetween(from, end)) { const st = statusFor(a, m); if (st.debt > 0) { out.amount += st.debt; out.months.push(m); } }
+        out.amount = round2(out.amount);
+        return out;
       }
       const d = cumulativeDebt(a, month);
       return { a, amount: d.amount, months: d.months, nofee: false };
@@ -766,15 +792,17 @@
         <h2>🔔 תזכורות לדיירים שלא שילמו</h2>
         <div class="seg" role="group" aria-label="תקופה">
           <button type="button" class="${scope === 'month' ? 'on' : ''}" data-action="debt-scope" data-id="month">${monthName(month)}</button>
+          <button type="button" class="${scope === 'range' ? 'on' : ''}" data-action="debt-scope" data-id="range">מחודש עד חודש</button>
           <button type="button" class="${scope === 'total' ? 'on' : ''}" data-action="debt-scope" data-id="total">חוב מצטבר</button>
         </div>
       </div>
+      ${scope === 'range' ? rangePicker(start && start > rangeFT().from ? ` · החוב נספר מ${monthName(start)} (תחילת המעקב)` : '') : ''}
       ${scope === 'total' ? `<p class="hint">חוב מצטבר מ${start ? monthName(start) : 'תחילת המעקב'} ועד ${monthName(month < curMonth() ? month : curMonth())}. את חודש ההתחלה אפשר לשנות בהגדרות.</p>` : ''}
       ${list.length ? `
         <p class="total-line">${countLabel(list.length, 'דירה אחת חייבת', 'דירות חייבות')} · סה"כ <strong>${money(list.reduce((s, x) => s + x.amount, 0))}</strong></p>
         <div class="row-actions">
           ${sendable.length ? `<button type="button" class="btn wa" data-action="wa-queue">💬 שליחה לכולם בתור (${sendable.length})</button>` : ''}
-          <button type="button" class="btn small ghost" data-action="copy-text" data-text="${esc(`חייבים לוועד הבית, ${scope === 'month' ? monthName(month) : 'חוב מצטבר'}:\n` + allText)}">📋 העתקת רשימת החייבים</button>
+          <button type="button" class="btn small ghost" data-action="copy-text" data-text="${esc(`חייבים לוועד הבית, ${scope === 'month' ? monthName(month) : scope === 'range' ? rangeLabel() : 'חוב מצטבר'}:\n` + allText)}">📋 העתקת רשימת החייבים</button>
         </div>
         <ul class="debtors">
           ${list.map((x) => `<li>
@@ -894,7 +922,7 @@
   function renderExpenses() {
     const f = filters.expenses;
     const q = f.q.trim().toLowerCase();
-    const inScope = (d) => (f.scope === 'month' ? (d || '').startsWith(month) : f.scope === 'year' ? (d || '').startsWith(month.slice(0, 4)) : true);
+    const inScope = (d) => (f.scope === 'month' ? (d || '').startsWith(month) : f.scope === 'range' ? inRange((d || '').slice(0, 7)) : f.scope === 'year' ? (d || '').startsWith(month.slice(0, 4)) : true);
     const vendors = [...new Set([...state.vendors.map((v) => v.name), ...state.expenses.map((e) => e.vendor)].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
     const cats = [...new Set(state.expenses.map((e) => e.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
     const list = state.expenses.filter((e) => inScope(e.date)).filter((e) => !f.vendor || e.vendor === f.vendor).filter((e) => !f.category || e.category === f.category)
@@ -904,7 +932,7 @@
     const byCat = {};
     list.forEach((e) => { byCat[e.category || 'כללי'] = (byCat[e.category || 'כללי'] || 0) + num(e.amount); });
     const catMax = Math.max(1, ...Object.values(byCat));
-    const scopeLabel = f.scope === 'month' ? monthName(month) : f.scope === 'year' ? `שנת ${month.slice(0, 4)}` : 'כל התקופה';
+    const scopeLabel = f.scope === 'month' ? monthName(month) : f.scope === 'range' ? rangeLabel() : f.scope === 'year' ? `שנת ${month.slice(0, 4)}` : 'כל התקופה';
     const t = totals(month);
     return `
     <div class="metrics small">
@@ -916,12 +944,13 @@
     <section class="panel">
       <div class="panel-head"><h2>הוצאות · ${scopeLabel}</h2><button type="button" class="btn primary" data-action="add-expense">+ הוצאה חדשה</button></div>
       <div class="filters">
-        <label>תקופה<select data-filter="expenses.scope">${[['month', 'החודש הנבחר'], ['year', 'כל השנה'], ['all', 'הכול']].map(([v, l]) => `<option value="${v}" ${f.scope === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>תקופה<select data-filter="expenses.scope">${[['month', 'החודש הנבחר'], ['range', 'מחודש עד חודש'], ['year', 'כל השנה'], ['all', 'הכול']].map(([v, l]) => `<option value="${v}" ${f.scope === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>קופה<select data-filter="expenses.fund"><option value="">כל הקופות</option><option value="monthly" ${f.fund === 'monthly' ? 'selected' : ''}>קופה שוטפת</option>${state.specials.map((s) => `<option value="${s.id}" ${f.fund === s.id ? 'selected' : ''}>${esc(s.title)}</option>`).join('')}</select></label>
         <label>ספק<select data-filter="expenses.vendor"><option value="">כל הספקים</option>${vendors.map((v) => `<option ${f.vendor === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
         <label>קטגוריה<select data-filter="expenses.category"><option value="">הכול</option>${cats.map((c) => `<option ${f.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
         <label class="grow">חיפוש<input type="search" data-filter="expenses.q" value="${esc(f.q)}" placeholder="תיאור, ספק…"></label>
       </div>
+      ${f.scope === 'range' ? rangePicker() : ''}
       <p class="total-line">סה"כ: <strong>${money(sum(list))}</strong> · ${countLabel(list.length, 'הוצאה אחת', 'הוצאות')}</p>
       <div class="table-wrap"><table class="data">
         <thead><tr><th>תאריך</th><th>תיאור</th><th>קטגוריה</th><th>ספק</th><th>קופה</th><th>סכום</th><th class="actions-col"></th></tr></thead>
@@ -1701,7 +1730,7 @@
 
   // ---------- אירועים ----------
   function goDebtors(scope) {
-    filters.debt.scope = scope === 'total' ? 'total' : 'month';
+    filters.debt.scope = scope === 'total' || scope === 'range' ? scope : 'month';
     go('tasks');
   }
   function findRow(key, kind) { return paymentRows().find((r) => r.key === key && r.kind === kind); }
@@ -1877,6 +1906,14 @@
     render();
   });
   viewEl.addEventListener('change', (e) => {
+    const rk = e.target.dataset.range;
+    if (rk) {
+      if (!/^\d{4}-\d{2}$/.test(e.target.value)) return;
+      range = Object.assign({}, range, { [rk]: e.target.value });
+      sessionStorage.setItem('vaad:range', JSON.stringify(range));
+      render();
+      return;
+    }
     const k = e.target.dataset.setting;
     if (!k) return;
     state.settings[k] = e.target.checked;

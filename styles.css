@@ -105,6 +105,8 @@ main { max-width: 1180px; margin: 0 auto; padding: 14px; }
   font-size: 1.4rem; line-height: 1; cursor: pointer;
 }
 .icon-btn:hover { background: var(--indigo-soft); }
+.icon-btn { display: inline-grid; place-items: center; padding: 0; color: var(--ink); }
+.icon-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 3px solid #a5b4fc; outline-offset: 2px; }
 
 .month-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
@@ -542,3 +544,15 @@ dialog h2 { font-size: 1.2rem; margin-bottom: 12px; }
 .badge.ready { background: #e0f2fe; color: #0369a1; }
 .receipts-table .row-actions { flex-wrap: wrap; justify-content: flex-end; }
 .r-foot { display: flex; flex-direction: column; gap: 2px; }
+
+/* ===== v6: יישור כפתורי הקיצור, בחירת טווח חודשים ===== */
+/* כל העיגולים באותו גובה, גם כשמתחת לכפתור יש שורה נוספת ("2 פתוחות") */
+.quick { align-items: start; }
+.quick-btn { justify-content: flex-start; align-self: stretch; text-align: center; line-height: 1.2; }
+.quick-btn span { flex-shrink: 0; margin-bottom: 4px; }
+.quick-btn small { display: block; min-height: 1em; }
+
+.range-pick { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: -2px 0 12px; padding: 10px 12px; background: #f6f7fb; border-radius: 12px; }
+.range-pick label { display: flex; flex-direction: column; font-size: .8rem; color: var(--muted); gap: 3px; }
+.range-pick input { border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; background: var(--surface); font: inherit; color: var(--ink); }
+.range-pick .range-sum { font-weight: 700; color: var(--indigo); padding-bottom: 8px; }
