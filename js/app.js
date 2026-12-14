@@ -1094,9 +1094,9 @@
     $('#month-input').value = month;
     $('#month-label').textContent = monthName(month);
     $('#month-bar').hidden = NO_MONTH.includes(view) && !(view === 'specials' && false);
-    $('#building-title').textContent = state.settings.buildingName || 'ועד הבית';
+    $('#building-title').textContent = state.settings.buildingName || 'ועד בית';
     $('#building-sub').textContent = `16 דירות · ${state.apartments.length} יחידות ·${state.settings.address || ''}`;
-    document.title = state.settings.buildingName || 'ועד הבית';
+    document.title = state.settings.buildingName || 'ועד בית';
     const active = document.activeElement;
     const focusKey = active && active.dataset ? active.dataset.filter : null;
     const caret = focusKey && active.selectionStart;
