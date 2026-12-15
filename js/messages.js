@@ -35,18 +35,35 @@
     return settings.address ? `ועד הבית - ${settings.address}` : settings.buildingName || 'ועד הבית';
   }
 
+  // "ועד בית – הגדוד העברי 48, ראשון לציון"
+  function receiptTitle(settings) {
+    return settings.address ? `ועד בית – ${settings.address}` : settings.buildingName || 'ועד בית';
+  }
+
+  const receiptStatus = (r) => (r.status === 'cancelled' ? 'הקבלה בוטלה' : r.fullyPaid === false ? 'שולם חלקית' : 'שולם במלואו');
+  const receiptDetail = (r) => (r.kind === 'special' ? String(r.period || '').replace(/^גבייה חריגה:\s*/, '') : r.period);
+  const receiptApt = (r) => `${r.aptNumber}${r.floor !== undefined && r.floor !== null && r.floor !== '' ? ` (קומה ${r.floor})` : ''}`;
+
+  // נוסח הקבלה בוואטסאפ ובמייל. הכוכביות מדגישות בוואטסאפ.
   function receiptText(r, settings) {
+    const status = receiptStatus(r);
     return [
       `שלום ${r.name || 'לדיירי דירה ' + r.aptNumber},`,
-      `קבלה מס' ${r.no} מאת ${buildingLine(settings)}.`,
+      `אישור קבלת תשלום ${receiptTitle(settings).replace(/^ועד בית/, 'ועד הבית')} 🏢`,
       '',
-      `התקבל תשלום ${r.kind === 'special' ? 'גבייה חריגה' : 'ועד בית'} עבור דירה ${r.aptNumber}: ${r.period}.`,
-      `סכום: ${money(r.amount)}${r.method ? ` (${r.method})` : ''}`,
-      `תאריך תשלום: ${fmtDate(r.date)}`,
+      `*קבלה מס':* ${r.no}`,
+      `*תאריך:* ${fmtDate(r.date || (r.issuedAt || '').slice(0, 10))}`,
+      `*דירה:* ${receiptApt(r)}`,
+      `*עבור:* ${receiptDetail(r)}`,
+      `*סוג הגבייה:* ${r.kind === 'special' ? 'גבייה חריגה' : 'גבייה חודשית'}`,
+      r.method ? `*אופן התשלום:* ${r.method}` : null,
+      `*סכום ששולם:* ${money(r.amount)}`,
       '',
-      'תודה רבה!',
-      settings.committeeName ? `${settings.committeeName}, ועד הבית` : 'ועד הבית',
-    ].join('\n');
+      `*סטטוס:* ${status}${r.status === 'cancelled' ? '' : ' ✔️'}`,
+      '',
+      'תודה רבה על שיתוף הפעולה! 🙏',
+      settings.committeeName ? `${settings.committeeName}, ${receiptTitle(settings).replace(/^ועד בית/, 'ועד הבית')}` : receiptTitle(settings).replace(/^ועד בית/, 'ועד הבית'),
+    ].filter((l) => l !== null).join('\n');
   }
 
   // הודעה קצרה שנשלחת יחד עם קובץ ה-PDF של הקבלה
@@ -84,35 +101,72 @@
     return { street: parts[0] || '', city: parts.slice(1).join(', ') || (parts.length ? '' : 'ראשון לציון') };
   }
 
+  // סמלים קטנים בתוך הקבלה (SVG בתוך הדף, בלי ספריות ובלי קבצים חיצוניים)
+  const svg = (paths, size = 16) => `<svg class="r-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  const ICONS = {
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>',
+    card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/><path d="M12 15h2"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  };
+
+  // בניין עם חלונות ירוקים: גוף מרכזי, שני אגפים ודלת. אותו ציור משמש גם ב-PDF.
+  const BUILDING = {
+    body: [[20, 6, 24, 54], [8, 22, 12, 38]],
+    wing: 'M44 22 L56 28 L56 60 L44 60 Z',
+    windows: [[25, 12], [35, 12], [25, 22], [35, 22], [25, 32], [35, 32], [11, 28], [11, 38], [11, 48], [48, 33], [48, 43]],
+    door: [29, 48, 6, 12],
+  };
+  function buildingSVG(size) {
+    const rects = BUILDING.body.map(([x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="#e9eefb" stroke="#1e3a8a" stroke-width="2.5"/>`).join('');
+    const win = BUILDING.windows.map(([x, y]) => `<rect x="${x}" y="${y}" width="5" height="6" fill="#10b981" stroke="#1e3a8a" stroke-width="1.5"/>`).join('');
+    const [dx, dy, dw, dh] = BUILDING.door;
+    return `<svg class="r-building-ico" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true">${rects}<path d="${BUILDING.wing}" fill="#e9eefb" stroke="#1e3a8a" stroke-width="2.5" stroke-linejoin="round"/>${win}<rect x="${dx}" y="${dy}" width="${dw}" height="${dh}" fill="#10b981" stroke="#1e3a8a" stroke-width="1.5"/><path d="M4 60h56" stroke="#1e3a8a" stroke-width="3" stroke-linecap="round"/></svg>`;
+  }
+
+  // עיצוב הקבלה: כותרת עם בניין ופס כחול, ומתחת כרטיסים לבנים
   function receiptHTML(r, settings) {
-    const { street, city } = addressParts(settings);
-    const place = [street, city].filter(Boolean).join(', ');
-    const detail = r.kind === 'special' ? String(r.period || '').replace(/^גבייה חריגה:\s*/, '') : r.period;
-    const stamp = r.status === 'cancelled' ? 'הקבלה בוטלה' : r.fullyPaid === false ? '✓ שולם חלקית' : '✓ שולם במלואו';
+    const cancelled = r.status === 'cancelled';
+    const partial = !cancelled && r.fullyPaid === false;
+    const title = receiptTitle(settings);
+    const rows = [
+      ['שם הדייר', esc(r.name) || '—'],
+      ['דירה', esc(receiptApt(r))],
+      ['כתובת', esc(settings.address) || '—'],
+      ['סוג הגבייה', r.kind === 'special' ? 'גבייה חריגה' : 'גבייה חודשית'],
+      ['פירוט', esc(receiptDetail(r)) || '—'],
+      ['צורת תשלום', esc(r.method) || '—'],
+    ];
     return `
-      <div class="receipt-doc ${r.status === 'cancelled' ? 'cancelled' : ''}" dir="rtl">
+      <div class="receipt-doc ${cancelled ? 'cancelled' : partial ? 'partial' : ''}" dir="rtl">
         <div class="r-head">
-          <div>
-            <div class="r-eyebrow">ועד בית</div>
-            <div class="r-building">${esc(street || settings.buildingName || 'ועד הבית')}</div>
-            <div class="r-addr">${esc(city)}</div>
-          </div>
+          ${buildingSVG(76)}
+          <div class="r-building">${esc(title)}</div>
+        </div>
+        <div class="r-band"><span class="r-pill">קבלה על תשלום</span></div>
+        <div class="r-body">
           <div class="r-meta">
-            <div>קבלה מס' <strong>${esc(r.no)}</strong></div>
-            <div>תאריך: ${fmtDate(r.date || (r.issuedAt || '').slice(0, 10))}</div>
+            <div>${svg(ICONS.file, 18)}<b>מס' קבלה:</b><span>${esc(r.no)}</span></div>
+            <div>${svg(ICONS.calendar, 18)}<b>תאריך:</b><span>${fmtDate(r.date || (r.issuedAt || '').slice(0, 10))}</span></div>
+          </div>
+          <div class="r-card">
+            <div class="r-card-h">${svg(ICONS.card, 22)}<span>פרטי התשלום והדייר</span></div>
+            <dl class="r-rows">
+              ${rows.map(([k, v]) => `<div><dt>${k}:</dt><dd>${v}</dd></div>`).join('')}
+            </dl>
+            <div class="r-amount">
+              ${cancelled ? '' : `<span class="r-badge">${partial ? 'התקבל חלקית' : 'התקבל בהצלחה'}</span>`}
+              <span class="r-amount-label">סכום ששולם</span>
+              <strong>${money(r.amount)}</strong>
+              <span class="r-stamp">${svg(cancelled ? ICONS.x : ICONS.check, 16)}${receiptStatus(r)}</span>
+            </div>
+            <div class="r-foot">
+              <span>${esc(title.replace(/^ועד בית/, 'ועד הבית'))}</span>
+              <small>קבלה זו הופקה אוטומטית • תודה רבה!</small>
+            </div>
           </div>
         </div>
-        <div class="r-title">קבלה על תשלום</div>
-        <dl class="r-rows">
-          <div><dt>שם הדייר</dt><dd>${esc(r.name) || '—'}</dd></div>
-          <div><dt>דירה</dt><dd>${esc(r.aptNumber)}${r.floor !== undefined && r.floor !== '' ? ` · קומה ${esc(r.floor)}` : ''}</dd></div>
-          <div><dt>סוג הגבייה</dt><dd>${r.kind === 'special' ? 'גבייה חריגה' : 'גבייה חודשית'}</dd></div>
-          <div><dt>פירוט</dt><dd>${esc(detail)}</dd></div>
-          <div><dt>צורת תשלום</dt><dd>${esc(r.method) || '—'}</dd></div>
-        </dl>
-        <div class="r-amount"><span>סכום ששולם</span><strong>${money(r.amount)}</strong></div>
-        <div class="r-stamp">${stamp}</div>
-        <div class="r-foot"><span>ועד הבית - ${esc(place || buildingLine(settings))}</span><span>קבלה זו הופקה אוטומטית</span></div>
       </div>`;
   }
 
@@ -123,5 +177,5 @@
 <body>${receiptHTML(r, settings)}</body></html>`;
   }
 
-  window.Messages = { monthLabel, money, intlPhone, whatsappLink, mailLink, receiptText, receiptShareText, reminderText, receiptHTML, receiptFile, buildingLine };
+  window.Messages = { monthLabel, money, intlPhone, whatsappLink, mailLink, receiptText, receiptShareText, reminderText, receiptHTML, receiptFile, buildingLine, receiptTitle, receiptStatus };
 })();
