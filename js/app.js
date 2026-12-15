@@ -6,6 +6,53 @@
   const M = window.Messages;
   // קבצי קבלות שהועלו נשמרים בנפרד מהנתונים, כדי שהגיבוי לא יתנפח
   const RECEIPT_FILE_PREFIX = 'vaad-habayit:receipt-file:';
+  // הקבצים עצמם נשמרים ב-IndexedDB ולא ב-localStorage: ב-localStorage יש רק כ-5MB לכל האתר,
+  // ושני קבצים מצורפים מילאו אותו עד שלא נשאר מקום לשמור את נתוני הוועד.
+  const FileDB = (() => {
+    let dbp = null;
+    const open = () => dbp || (dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('vaad-habayit-files', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => { dbp = null; rej(r.error); };
+    }));
+    const run = async (mode, fn) => {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction('files', mode);
+        const req = fn(t.objectStore('files'));
+        t.oncomplete = () => res(req ? req.result : undefined);
+        t.onerror = () => rej(t.error);
+        t.onabort = () => rej(t.error || new Error('abort'));
+      });
+    };
+    return {
+      put: (k, v) => run('readwrite', (st) => st.put(v, k)),
+      get: (k) => run('readonly', (st) => st.get(k)),
+    };
+  })();
+  const dataUrlToBlob = (url) => {
+    const [head, b64] = String(url).split(',');
+    const type = (head.match(/^data:([^;]+)/) || [])[1] || 'application/octet-stream';
+    const bin = atob(b64 || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type });
+  };
+  // העברה חד-פעמית של קבצים ישנים מ-localStorage ל-IndexedDB (נמחקים רק אחרי שנשמרו)
+  async function migrateReceiptFiles() {
+    if (!window.indexedDB) return;
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(RECEIPT_FILE_PREFIX)) keys.push(k); }
+    for (const k of keys) {
+      try {
+        const f = JSON.parse(localStorage.getItem(k) || 'null');
+        if (!f || !f.data) continue;
+        await FileDB.put(k.slice(RECEIPT_FILE_PREFIX.length), { name: f.name, type: f.type, blob: dataUrlToBlob(f.data) });
+        localStorage.removeItem(k);
+      } catch (e) { console.warn('receipt file migration failed', k, e); }
+    }
+  }
   const { num, todayStr, pad } = S;
   const rIds = S.receiptPaymentIds;
 
@@ -1263,6 +1310,7 @@
     r.cancelledAt = new Date().toISOString();
     persist(); render(); openReceipt(r);
     toast(`קבלה ${r.no} בוטלה`, 6000, () => {
+      if (rIds(r).some((pid) => validReceipt(pid))) { toast('כבר הופקה קבלה חדשה לתשלום הזה, ולכן הקבלה הישנה נשארת מבוטלת'); return; }
       r.status = 'valid'; delete r.cancelledAt;
       persist(); render();
       if (rmodal.open && currentReceipt === r) openReceipt(r);
@@ -1795,26 +1843,36 @@
       input.addEventListener('change', () => {
         const file = input.files && input.files[0];
         if (!file) return;
-        if (file.size > 2 * 1024 * 1024) { toast('הקובץ גדול מדי (עד 2MB)'); return; }
-        const reader = new FileReader();
-        reader.onload = () => {
-          let r = rowReceipt(row);
-          if (!r) r = issueReceipt({ kind: row.kind, payments: row.payments, special: row.special });
-          try { localStorage.setItem(RECEIPT_FILE_PREFIX + r.id, JSON.stringify({ name: file.name, type: file.type, data: reader.result })); }
-          catch (e) { toast('אין מספיק מקום במכשיר לשמירת הקובץ'); return; }
+        if (file.size > 10 * 1024 * 1024) { toast('הקובץ גדול מדי (עד 10MB)'); return; }
+        if (!/^(application\/pdf|image\/)/.test(file.type)) { toast('אפשר לצרף רק PDF או תמונה'); return; }
+        let r = rowReceipt(row);
+        const fresh = !r;
+        if (fresh) r = issueReceipt({ kind: row.kind, payments: row.payments, special: row.special });
+        FileDB.put(r.id, { name: file.name, type: file.type, blob: file }).then(() => {
           r.file = { name: file.name, uploadedAt: new Date().toISOString() };
           persist(); render();
           toast(`הקובץ ${file.name} צורף לקבלה ${r.no}`);
-        };
-        reader.readAsDataURL(file);
+        }).catch(() => {
+          // אם השמירה נכשלה, לא משאירים קבלה חדשה שנוצרה רק בשביל הקובץ
+          if (fresh) { state.receipts = state.receipts.filter((x) => x !== r); state.settings.receiptCounter = num(state.settings.receiptCounter) - 1; }
+          toast('לא הצלחתי לשמור את הקובץ במכשיר');
+        });
       });
       input.click();
     },
-    'receipt-file': (id) => {
-      const f = JSON.parse(localStorage.getItem(RECEIPT_FILE_PREFIX + id) || 'null');
-      if (!f) { toast('הקובץ לא נמצא במכשיר הזה'); return; }
+    'receipt-file': async (id) => {
+      let f = null;
+      try { f = await FileDB.get(id); } catch (e) { /* אין IndexedDB */ }
+      let href = '';
+      if (f && f.blob) href = URL.createObjectURL(f.blob);
+      else {
+        const old = JSON.parse(localStorage.getItem(RECEIPT_FILE_PREFIX + id) || 'null');
+        if (old && /^data:(application\/pdf|image\/)/.test(old.data || '')) { f = old; href = old.data; }
+      }
+      if (!href) { toast('הקובץ לא נמצא במכשיר הזה'); return; }
       const a = document.createElement('a');
-      a.href = f.data; a.download = f.name; a.click();
+      a.href = href; a.download = f.name || 'receipt'; a.click();
+      if (href.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(href), 30000);
     },
     'open-receipt': (id) => { const r = state.receipts.find((x) => x.id === id); if (r) { if (modal.open) modal.close(); openReceipt(r); } },
     'send-wa': (id, el) => window.open(M.whatsappLink((aptById(id) || {}).phone, el.dataset.text), '_blank', 'noopener'),
@@ -1962,6 +2020,10 @@
     if (loaded.report.repairs.length) parts.push(countLabel(loaded.report.repairs.length, 'תיקון אחד', 'תיקונים'));
     toast(`הנתונים נבדקו: ${parts.join(', ')}. שום נתון לא נמחק.`, 9000, null, { label: 'לדוח', fn: () => go('report') });
   }
+
+  migrateReceiptFiles();
+  // בקשה מהדפדפן לא למחוק את נתוני האתר כשחסר מקום (אם הדפדפן תומך)
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then((p) => p || navigator.storage.persist()).catch(() => {});
 
   // ---------- PWA ----------
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
