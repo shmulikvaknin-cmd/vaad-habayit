@@ -1100,8 +1100,9 @@
 
   // ---------- ייבוא / ייצוא ----------
 
-  function exportJSON(state) {
-    return JSON.stringify({ app: 'vaad-habayit', exportedAt: new Date().toISOString(), ...state }, null, 2);
+  // extra: תוספות לקובץ הגיבוי שאינן חלק מהנתונים, למשל הקבצים המצורפים לקבלות
+  function exportJSON(state, extra) {
+    return JSON.stringify({ app: 'vaad-habayit', exportedAt: new Date().toISOString(), ...state, ...(extra || {}) }, null, 2);
   }
 
   const FORMAT_LABEL = {

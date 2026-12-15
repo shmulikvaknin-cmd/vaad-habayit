@@ -29,8 +29,27 @@
     return {
       put: (k, v) => run('readwrite', (st) => st.put(v, k)),
       get: (k) => run('readonly', (st) => st.get(k)),
+      // כל הקבצים, כזוגות [מזהה קבלה, קובץ]
+      all: async () => {
+        const db = await open();
+        return new Promise((res, rej) => {
+          const t = db.transaction('files', 'readonly');
+          const st = t.objectStore('files');
+          const keys = st.getAllKeys();
+          const vals = st.getAll();
+          t.oncomplete = () => res(keys.result.map((k, i) => [k, vals.result[i]]));
+          t.onerror = () => rej(t.error);
+        });
+      },
     };
   })();
+  const SAFE_FILE_URL = /^data:(application\/pdf|image\/)/;
+  const blobToDataUrl = (blob) => new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(blob);
+  });
   const dataUrlToBlob = (url) => {
     const [head, b64] = String(url).split(',');
     const type = (head.match(/^data:([^;]+)/) || [])[1] || 'application/octet-stream';
@@ -1649,12 +1668,59 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function exportJSON() {
+  // הקבצים המצורפים לקבלות, לקובץ הגיבוי: { מזהה קבלה: { no, name, type, data } }
+  async function collectAttachments() {
+    const out = {};
+    const add = (id, name, type, data) => {
+      if (!SAFE_FILE_URL.test(data || '')) return;
+      const r = state.receipts.find((x) => x.id === id);
+      out[id] = { no: r ? r.no : '', name: name || 'receipt', type: type || '', data };
+    };
+    if (window.indexedDB) {
+      for (const [id, f] of await FileDB.all()) if (f && f.blob) add(id, f.name, f.type, await blobToDataUrl(f.blob));
+    }
+    // קבצים ישנים שעוד לא הועברו מ-localStorage
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(RECEIPT_FILE_PREFIX)) continue;
+      const id = k.slice(RECEIPT_FILE_PREFIX.length);
+      if (out[id]) continue;
+      try { const f = JSON.parse(localStorage.getItem(k) || 'null'); if (f) add(id, f.name, f.type, f.data); } catch (e) { /* קובץ פגום */ }
+    }
+    return out;
+  }
+
+  async function exportJSON() {
+    let attachments = {};
+    let filesFailed = false;
+    try { attachments = await collectAttachments(); } catch (e) { filesFailed = true; console.warn('attachments export failed', e); }
+    const count = Object.keys(attachments).length;
     state.meta.lastExportAt = new Date().toISOString();
     persist();
-    download(`vaad-habayit-backup-${todayStr()}.json`, S.exportJSON(state), 'application/json');
-    toast('קובץ הגיבוי ירד (דיירים, תשלומים, קבלות, גבייה חריגה ומטלות)');
+    download(`vaad-habayit-backup-${todayStr()}.json`, S.exportJSON(state, count ? { attachments } : null), 'application/json');
+    toast(filesFailed
+      ? 'קובץ הגיבוי ירד, אבל בלי הקבצים המצורפים לקבלות: לא הצלחתי לקרוא אותם מהמכשיר'
+      : `קובץ הגיבוי ירד (דיירים, תשלומים, קבלות, גבייה חריגה ומטלות${count === 1 ? ', וקובץ מצורף אחד' : count ? `, ו-${count} קבצים מצורפים` : ''})`, filesFailed ? 7000 : undefined);
     render();
+  }
+
+  // שחזור הקבצים המצורפים מקובץ גיבוי. לא דורס קובץ שכבר קיים במכשיר.
+  async function restoreAttachments(attachments) {
+    const res = { restored: 0, kept: 0, skipped: 0 };
+    if (!attachments || typeof attachments !== 'object' || !window.indexedDB) return res;
+    for (const [id, a] of Object.entries(attachments)) {
+      if (!a || !SAFE_FILE_URL.test(a.data || '')) { res.skipped++; continue; }
+      const r = state.receipts.find((x) => x.id === id) || (a.no !== '' && a.no !== undefined && state.receipts.find((x) => String(x.no) === String(a.no)));
+      if (!r) { res.skipped++; continue; }
+      try {
+        if (await FileDB.get(r.id)) { res.kept++; continue; }
+        await FileDB.put(r.id, { name: a.name, type: a.type, blob: dataUrlToBlob(a.data) });
+        if (!r.file) r.file = { name: a.name, uploadedAt: new Date().toISOString() };
+        res.restored++;
+      } catch (e) { res.skipped++; console.warn('attachment restore failed', id, e); }
+    }
+    if (res.restored) { persist(); render(); }
+    return res;
   }
 
   function csvCell(v) {
@@ -1738,7 +1804,20 @@
           try {
             const res = S.importJSON(state, text, v.mode, `ייבוא ${file.name}`);
             state = res.state;
-            afterSave = () => toast(importReport(res), 7000, null, { label: 'לדוח', fn: () => go('report') });
+            let attachments = null;
+            try { attachments = JSON.parse(text).attachments; } catch (e) { /* כבר נקרא למעלה */ }
+            afterSave = async () => {
+              let msg = importReport(res);
+              if (attachments) {
+                const f = await restoreAttachments(attachments);
+                const parts = [];
+                if (f.restored) parts.push(f.restored === 1 ? 'שוחזר קובץ מצורף אחד' : `שוחזרו ${f.restored} קבצים מצורפים`);
+                if (f.kept) parts.push(f.kept === 1 ? 'קובץ מצורף אחד כבר היה במכשיר ונשאר כמו שהוא' : `${f.kept} קבצים מצורפים כבר היו במכשיר ונשארו כמו שהם`);
+                if (f.skipped) parts.push(f.skipped === 1 ? 'קובץ מצורף אחד לא שוחזר, כי הקבלה שלו לא נמצאה' : `${f.skipped} קבצים מצורפים לא שוחזרו, כי הקבלות שלהם לא נמצאו`);
+                if (parts.length) msg = msg.replace(/\.$/, '') + '. ' + parts.join(', ') + '.';
+              }
+              toast(msg, 7000, null, { label: 'לדוח', fn: () => go('report') });
+            };
           } catch (err) { return err.message; }
         },
       });
