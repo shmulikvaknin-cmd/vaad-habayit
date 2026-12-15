@@ -104,53 +104,68 @@
   // סמלים קטנים בתוך הקבלה (SVG בתוך הדף, בלי ספריות ובלי קבצים חיצוניים)
   const svg = (paths, size = 16) => `<svg class="r-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   const ICONS = {
-    building: '<path d="M3 21h18"/><path d="M3 7v1a3 3 0 0 0 6 0V7m0 1a3 3 0 0 0 6 0V7m0 1a3 3 0 0 0 6 0V7H3"/><path d="M5 21V10.85"/><path d="M19 21V10.85"/><path d="M9 21v-4a2 2 0 0 1 4 0v4"/>',
     file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/>',
-    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
-    user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
-    check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
-    x: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>',
+    card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/><path d="M12 15h2"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   };
 
-  // עיצוב הקבלה: כותרת ממורכזת עם סמל בניין, פרטים בכרטיס, וסכום בתיבה ירוקה
+  // בניין עם חלונות ירוקים: גוף מרכזי, שני אגפים ודלת. אותו ציור משמש גם ב-PDF.
+  const BUILDING = {
+    body: [[20, 6, 24, 54], [8, 22, 12, 38]],
+    wing: 'M44 22 L56 28 L56 60 L44 60 Z',
+    windows: [[25, 12], [35, 12], [25, 22], [35, 22], [25, 32], [35, 32], [11, 28], [11, 38], [11, 48], [48, 33], [48, 43]],
+    door: [29, 48, 6, 12],
+  };
+  function buildingSVG(size) {
+    const rects = BUILDING.body.map(([x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="#e9eefb" stroke="#1e3a8a" stroke-width="2.5"/>`).join('');
+    const win = BUILDING.windows.map(([x, y]) => `<rect x="${x}" y="${y}" width="5" height="6" fill="#10b981" stroke="#1e3a8a" stroke-width="1.5"/>`).join('');
+    const [dx, dy, dw, dh] = BUILDING.door;
+    return `<svg class="r-building-ico" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true">${rects}<path d="${BUILDING.wing}" fill="#e9eefb" stroke="#1e3a8a" stroke-width="2.5" stroke-linejoin="round"/>${win}<rect x="${dx}" y="${dy}" width="${dw}" height="${dh}" fill="#10b981" stroke="#1e3a8a" stroke-width="1.5"/><path d="M4 60h56" stroke="#1e3a8a" stroke-width="3" stroke-linecap="round"/></svg>`;
+  }
+
+  // עיצוב הקבלה: כותרת עם בניין ופס כחול, ומתחת כרטיסים לבנים
   function receiptHTML(r, settings) {
     const cancelled = r.status === 'cancelled';
     const partial = !cancelled && r.fullyPaid === false;
     const title = receiptTitle(settings);
     const rows = [
-      ['שם הדייר', esc(r.name) || '—', 'strong'],
-      ['דירה', esc(receiptApt(r)), 'strong'],
-      ['כתובת', esc(settings.address) || '—', ''],
-      ['סוג הגבייה', r.kind === 'special' ? 'גבייה חריגה' : 'גבייה חודשית', ''],
-      ['פירוט', esc(receiptDetail(r)) || '—', 'accent'],
-      ['צורת תשלום', esc(r.method) || '—', ''],
+      ['שם הדייר', esc(r.name) || '—'],
+      ['דירה', esc(receiptApt(r))],
+      ['כתובת', esc(settings.address) || '—'],
+      ['סוג הגבייה', r.kind === 'special' ? 'גבייה חריגה' : 'גבייה חודשית'],
+      ['פירוט', esc(receiptDetail(r)) || '—'],
+      ['צורת תשלום', esc(r.method) || '—'],
     ];
     return `
       <div class="receipt-doc ${cancelled ? 'cancelled' : partial ? 'partial' : ''}" dir="rtl">
         <div class="r-head">
-          <div class="r-logo">${svg(ICONS.building, 32)}</div>
+          ${buildingSVG(76)}
           <div class="r-building">${esc(title)}</div>
-          <div class="r-pill">קבלה על תשלום</div>
         </div>
-        <div class="r-meta">
-          <div>${svg(ICONS.file)}<span>קבלה מס':</span><strong>${esc(r.no)}</strong></div>
-          <div>${svg(ICONS.calendar)}<span>תאריך:</span><strong>${fmtDate(r.date || (r.issuedAt || '').slice(0, 10))}</strong></div>
-        </div>
-        <div class="r-card">
-          <div class="r-card-h">${svg(ICONS.user, 14)}פרטי התשלום והדייר</div>
-          <dl class="r-rows">
-            ${rows.map(([k, v, cls]) => `<div><dt>${k}:</dt><dd${cls ? ` class="${cls}"` : ''}>${v}</dd></div>`).join('')}
-          </dl>
-        </div>
-        <div class="r-amount">
-          ${cancelled ? '' : `<span class="r-badge">${partial ? 'התקבל חלקית' : 'התקבל בהצלחה'}</span>`}
-          <span class="r-amount-label">סכום ששולם</span>
-          <strong>${money(r.amount)}</strong>
-          <span class="r-stamp">${svg(cancelled ? ICONS.x : ICONS.check, 14)}${receiptStatus(r)}</span>
-        </div>
-        <div class="r-foot">
-          <span>${esc(title.replace(/^ועד בית/, 'ועד הבית'))}</span>
-          <small>קבלה זו הופקה אוטומטית • תודה רבה!</small>
+        <div class="r-band"><span class="r-pill">קבלה על תשלום</span></div>
+        <div class="r-body">
+          <div class="r-meta">
+            <div>${svg(ICONS.file, 18)}<b>מס' קבלה:</b><span>${esc(r.no)}</span></div>
+            <div>${svg(ICONS.calendar, 18)}<b>תאריך:</b><span>${fmtDate(r.date || (r.issuedAt || '').slice(0, 10))}</span></div>
+          </div>
+          <div class="r-card">
+            <div class="r-card-h">${svg(ICONS.card, 22)}<span>פרטי התשלום והדייר</span></div>
+            <dl class="r-rows">
+              ${rows.map(([k, v]) => `<div><dt>${k}:</dt><dd>${v}</dd></div>`).join('')}
+            </dl>
+            <div class="r-amount">
+              ${cancelled ? '' : `<span class="r-badge">${partial ? 'התקבל חלקית' : 'התקבל בהצלחה'}</span>`}
+              <span class="r-amount-label">סכום ששולם</span>
+              <strong>${money(r.amount)}</strong>
+              <span class="r-stamp">${svg(cancelled ? ICONS.x : ICONS.check, 16)}${receiptStatus(r)}</span>
+            </div>
+            <div class="r-foot">
+              <span>${esc(title.replace(/^ועד בית/, 'ועד הבית'))}</span>
+              <small>קבלה זו הופקה אוטומטית • תודה רבה!</small>
+            </div>
+          </div>
         </div>
       </div>`;
   }
