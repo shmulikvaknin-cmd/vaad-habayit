@@ -486,25 +486,45 @@ dialog h2 { font-size: 1.2rem; margin-bottom: 12px; }
 .receipt-wrap { padding: 16px; }
 .receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .receipt-actions .btn.wa { flex: 1 1 100%; font-size: 1.05rem; }
-.receipt-doc { border: 1px solid var(--line); border-radius: 16px; padding: 18px; background: #fff; position: relative; overflow: hidden; }
-.receipt-doc::before { content: ''; position: absolute; inset-inline: 0; top: 0; height: 6px; background: linear-gradient(90deg, #4f46e5, #db2777); }
-.r-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
-.r-eyebrow { font-size: .75rem; color: #6b7190; letter-spacing: .04em; }
-.r-building { font-size: 1.2rem; font-weight: 800; }
-.r-addr, .r-meta { font-size: .85rem; color: #6b7190; }
-.r-meta { text-align: end; }
-.r-meta strong { color: #1f2440; font-size: 1rem; }
-.r-title { font-size: 1.05rem; font-weight: 800; margin: 14px 0 8px; color: #4f46e5; }
-.r-rows { margin: 0; display: grid; gap: 4px; }
-.r-rows div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dashed #e4e7f2; padding: 4px 0; }
-.r-rows dt { color: #6b7190; }
-.r-rows dd { margin: 0; font-weight: 600; }
-.r-amount { display: flex; justify-content: space-between; align-items: center; background: #e3f7ef; color: #0f9d6b; border-radius: 12px; padding: 10px 12px; margin-top: 12px; }
-.r-amount strong { font-size: 1.5rem; }
-.r-stamp { position: absolute; inset-inline-start: 46%; top: 92px; transform: rotate(-12deg); border: 3px solid #0f9d6b; color: #0f9d6b; padding: 2px 12px; border-radius: 10px; font-weight: 800; opacity: .25; font-size: 1.3rem; pointer-events: none; }
-.receipt-doc.cancelled .r-stamp { border-color: #e5533d; color: #e5533d; opacity: .7; }
-.receipt-doc.cancelled .r-amount { background: #fdecea; color: #e5533d; text-decoration: line-through; }
-.r-foot { font-size: .75rem; color: #6b7190; margin-top: 12px; text-align: center; }
+.receipt-doc { background: #fff; border: 1px solid #f1f5f9; border-radius: 18px; padding: 22px; box-shadow: 0 4px 14px rgba(15, 23, 42, .08); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #0f172a; }
+.r-ico { flex: none; vertical-align: middle; }
+.r-head { display: flex; flex-direction: column; align-items: center; text-align: center; padding-bottom: 18px; border-bottom: 1px solid #f1f5f9; }
+.r-logo { background: #eff6ff; color: #2563eb; border: 1px solid #dbeafe; border-radius: 50%; padding: 13px; margin-bottom: 10px; line-height: 0; }
+.r-building { font-size: 1.2rem; font-weight: 800; color: #1e3a8a; margin-bottom: 6px; }
+.r-pill { font-size: .85rem; font-weight: 600; color: #2563eb; background: #eff6ff; padding: 3px 12px; border-radius: 999px; }
+.r-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #f8fafc; border: 1px solid #f1f5f9; border-radius: 12px; padding: 12px; margin: 18px 0; font-size: .88rem; color: #334155; }
+.r-meta div { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.r-meta div + div { border-inline-start: 1px solid #e2e8f0; padding-inline-start: 10px; }
+.r-meta .r-ico { color: #3b82f6; }
+.r-meta strong { margin-inline-start: auto; color: #0f172a; white-space: nowrap; }
+.r-card { border: 1px solid #f1f5f9; border-radius: 12px; overflow: hidden; margin-bottom: 18px; }
+.r-card-h { display: flex; align-items: center; gap: 6px; background: #f8fafc; border-bottom: 1px solid #f1f5f9; padding: 9px 14px; font-size: .78rem; font-weight: 700; color: #1e3a8a; }
+.r-card-h .r-ico { color: #2563eb; }
+.r-rows { margin: 0; font-size: .9rem; }
+.r-rows div { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; }
+.r-rows div + div { border-top: 1px solid #f1f5f9; }
+.r-rows dt { color: #64748b; font-weight: 500; white-space: nowrap; }
+.r-rows dd { margin: 0; text-align: end; color: #1e293b; font-weight: 500; }
+.r-rows dd.strong { color: #0f172a; font-weight: 700; }
+.r-rows dd.accent { color: #1e3a8a; font-weight: 700; }
+.r-amount { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; background: #f0fdf4; border: 1px solid #d1fae5; border-radius: 12px; padding: 18px 12px; margin-bottom: 20px; overflow: hidden; }
+.r-badge { position: absolute; top: 8px; inset-inline-end: 8px; background: #d1fae5; color: #065f46; font-size: .65rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.r-amount-label { font-size: .75rem; font-weight: 600; color: #64748b; margin-bottom: 2px; }
+.r-amount strong { font-size: 2rem; font-weight: 800; color: #064e3b; }
+.r-stamp { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; background: #059669; color: #fff; font-size: .78rem; font-weight: 700; padding: 5px 14px; border-radius: 999px; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.receipt-doc.partial .r-stamp { background: #d97706; }
+.receipt-doc.partial .r-badge { background: #fef3c7; color: #92400e; }
+.receipt-doc.cancelled .r-amount { background: #fef2f2; border-color: #fecaca; }
+.receipt-doc.cancelled .r-amount strong { color: #b91c1c; text-decoration: line-through; }
+.receipt-doc.cancelled .r-stamp { background: #dc2626; }
+.r-foot { display: flex; flex-direction: column; gap: 3px; align-items: center; text-align: center; border-top: 1px dashed #e2e8f0; padding-top: 14px; }
+.r-foot span { font-size: .78rem; font-weight: 700; color: #334155; }
+.r-foot small { font-size: .65rem; color: #94a3b8; }
+@media (max-width: 480px) {
+  .receipt-doc { padding: 16px; }
+  .r-meta { grid-template-columns: 1fr; gap: 8px; }
+  .r-meta div + div { border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid #e2e8f0; padding-top: 8px; }
+}
 
 /* הדפסה של קבלה או דוח בלבד */
 #print-area { display: none; }
@@ -512,8 +532,8 @@ dialog h2 { font-size: 1.2rem; margin-bottom: 12px; }
   body.printing > *:not(#print-area) { display: none !important; }
   body.printing #print-area { display: block !important; }
   body.printing { padding: 0; }
-  .receipt-doc { border: 1px solid #ccc; }
-  .receipt-doc::before, .r-amount { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .receipt-doc { box-shadow: none; }
+  .receipt-doc, .receipt-doc * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 
 /* ניווט בנייד: 8 מסכים */
@@ -543,7 +563,6 @@ dialog h2 { font-size: 1.2rem; margin-bottom: 12px; }
 .fee-note { display: block; font-size: .68rem; color: #6d28d9; }
 .badge.ready { background: #e0f2fe; color: #0369a1; }
 .receipts-table .row-actions { flex-wrap: wrap; justify-content: flex-end; }
-.r-foot { display: flex; flex-direction: column; gap: 2px; }
 
 /* ===== v6: יישור כפתורי הקיצור, בחירת טווח חודשים ===== */
 /* כל העיגולים באותו גובה, גם כשמתחת לכפתור יש שורה נוספת ("2 פתוחות") */
