@@ -136,7 +136,7 @@
   const SPLIT_UNITS = {
     4: [
       { suffix: 'א', key: 'a', legacy: ['t4'] },
-      { suffix: 'ב', key: 'b', legacy: ['idmtm17tr22vct1'], names: [/ויקטור/] },
+      { suffix: 'ב', key: 'b', legacy: ['idmtm17tr22vct1'] },
     ],
   };
   // התעריפים החודשיים של הבניין (₪). יחידה שלא מופיעה כאן משלמת את ברירת המחדל.
@@ -235,7 +235,7 @@
     state.apartments.sort((a, b) => a.number - b.number || a.unit.localeCompare(b.unit, 'he'));
   }
 
-  // מציאת היחידה הנכונה לרשומה מיובאת: לפי מזהה הדייר הישן, לפי השם, או היחידה הראשונה
+  // מציאת היחידה הנכונה לרשומה מיובאת: לפי מזהה הדייר הישן, לפי שם ששמור ביחידה, או היחידה הראשונה
   function resolveUnit(state, aptId, hints) {
     const m = str(aptId).match(/^apt_(\d+)$/);
     const defs = m && unitDefsFor(Number(m[1]));
@@ -246,8 +246,6 @@
       const nm = str(hints.name);
       const u = units.find((a) => nm && (a.owner === nm || a.tenant === nm || (a.owner && nm.includes(a.owner)) || (a.tenant && nm.includes(a.tenant))));
       if (u) return u.id;
-      const d = defs.find((x) => (x.names || []).some((re) => re.test(nm)));
-      if (d) return unitId(m[1], d.key);
     }
     return unitId(m[1], defs[0].key);
   }
@@ -763,15 +761,12 @@
       delete a._since;
       const defs = unitDefsFor(a.number);
       if (defs && a.id === unitId(a.number)) {
-        // דירה מחולקת בלי ציון יחידה: לפי מזהה ישן, לפי שם, או היחידה הפנויה הבאה
+        // דירה מחולקת בלי ציון יחידה: לפי מזהה ישן, לפי שם שכבר שמור ביחידה, או היחידה הפנויה הבאה
         const used = usedUnits[a.number] || (usedUnits[a.number] = new Set());
         const units = state.apartments.filter((x) => x.number === a.number);
         const nm = a.owner || a.tenant;
-        const byName = nm && defs.find((d) => (d.names || []).some((re) => re.test(nm)));
         const pickU = units.find((u) => (a.legacyIds || []).some((id) => (u.legacyIds || []).includes(id)))
           || units.find((u) => nm && (u.owner === nm || u.tenant === nm))
-          || (byName && units.find((u) => u.id === unitId(a.number, byName.key)))
-          || units.find((u) => !used.has(u.id) && !(defs.find((d) => unitId(a.number, d.key) === u.id).names || []).length)
           || units.find((u) => !used.has(u.id));
         a.id = pickU ? pickU.id : unitId(a.number, defs[0].key);
       }

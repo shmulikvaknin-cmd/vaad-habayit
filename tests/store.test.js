@@ -254,3 +254,14 @@ test('דירה 4 שנשמרה כיחידה אחת עוברת ל-4א עם ההי�
   assert.ok(!res.state.apartments.some((a) => a.id === 'apt_4'));
   assert.equal(res.state.payments.find((p) => p.id === 'p4').aptId, 'apt_4a');
 });
+
+test('ייבוא CSV של דירה 4: התשלום משויך ליחידה לפי השם ששמור בה', () => {
+  const { Store } = loadStore();
+  const { state } = Store.load();
+  state.apartments.find((a) => a.id === 'apt_4a').owner = 'דייר לדוגמה א';
+  state.apartments.find((a) => a.id === 'apt_4b').owner = 'דייר לדוגמה ב';
+  const csv = 'דירה,דייר,שנה,חודש,סכום,תאריך תשלום\n4,דייר לדוגמה ב,2026,1,100,2026-01-05\n4,דייר לדוגמה א,2026,1,100,2026-01-06\n';
+  const res = Store.importCSV(state, csv, 'payments.csv');
+  assert.equal(res.state.payments.find((p) => p.date === '2026-01-05').aptId, 'apt_4b');
+  assert.equal(res.state.payments.find((p) => p.date === '2026-01-06').aptId, 'apt_4a');
+});
